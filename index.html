@@ -716,7 +716,8 @@ function toggleSubs(inp,dd){if(dd.hidden){showSubs(inp,dd,true);inp.focus()}else
 for(const[inp,dd]of[[fSub,subs],[wSub,wSubs]]){
   inp.addEventListener('focus',()=>showSubs(inp,dd,true));
   inp.addEventListener('input',()=>showSubs(inp,dd,false));
-  dd.addEventListener('pointerdown',e=>{const d=e.target.closest('[data-s]');if(!d)return;e.preventDefault();inp.value=d.dataset.s;dd.hidden=true;if(inp===fSub){selCol=cIdx(fSub.value);render()}});
+  dd.addEventListener('pointerdown',e=>e.preventDefault()); // nie zabieraj fokusu polu (klawiatura zostaje)
+  dd.addEventListener('click',e=>{const d=e.target.closest('[data-s]');if(!d)return;inp.value=d.dataset.s;dd.hidden=true;if(inp===fSub){selCol=cIdx(fSub.value);render()}});
 }
 document.addEventListener('pointerdown',e=>{const c=e.target.closest('.combo');if(!c||!c.contains(subs))subs.hidden=true;if(!c||!c.contains(wSubs))wSubs.hidden=true});
 fSub.addEventListener('change',()=>{if(Object.hasOwn(S.colors,fSub.value)){selCol=cIdx(fSub.value);render()}});
