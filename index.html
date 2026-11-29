@@ -96,7 +96,7 @@ textarea{min-height:70px;resize:vertical}
 <section id="list" hidden>
   <h1 id="fHead">Nowe zadanie</h1>
   <label>Nazwa zadania</label><input id="fTitle" placeholder="np. Przygotowanie na zjazd">
-  <label>Przedmiot</label><div class="combo"><input id="fSub" placeholder="np. Psychologia poznawcza" autocomplete="off"><button type="button" class="cbtn" onclick="toggleSubs()">▾</button><div id="subs" class="dd" hidden></div></div>
+  <label>Przedmiot</label><div class="combo"><input id="fSub" placeholder="np. Psychologia poznawcza" autocomplete="off"><button type="button" class="cbtn" onclick="toggleSubs(fSub,subs)">▾</button><div id="subs" class="dd" hidden></div></div>
   <label>Co dokładnie jest do zrobienia</label><textarea id="fDesc" maxlength="2000" placeholder="Pisz swobodnie, np.: przeczytać rozdz. 3–5, prezentacja na 10 min. W środy pracuję, w weekendy nie mam czasu."></textarea>
   <label>Deadline</label><input id="fDl" type="date">
   <label>Kolor przedmiotu</label><div class="colors" id="fCol"></div>
@@ -116,7 +116,7 @@ textarea{min-height:70px;resize:vertical}
   <h1 id="wHead">Poczekalnia</h1>
   <div class="hint" style="margin-top:0">Rzeczy, które nie trafiają jeszcze do kalendarza – np. egzamin w lutym. Rozplanujesz je później.</div>
   <label>Nazwa</label><input id="wTitle" placeholder="np. Egzamin z psychopatologii">
-  <label>Przedmiot</label><input id="wSub" list="subDl" placeholder="np. Psychopatologia" autocomplete="off"><datalist id="subDl"></datalist>
+  <label>Przedmiot</label><div class="combo"><input id="wSub" placeholder="np. Psychopatologia" autocomplete="off"><button type="button" class="cbtn" onclick="toggleSubs(wSub,wSubs)">▾</button><div id="wSubs" class="dd" hidden></div></div>
   <label>Deadline (opcjonalnie)</label><input id="wDl" type="date">
   <button class="btn" id="wBtn" onclick="addWait()">+ Dodaj do poczekalni</button>
   <button class="btn2" id="wCancel" style="width:100%;margin-top:8px" hidden onclick="wReset()">Anuluj edycję</button>
@@ -563,7 +563,6 @@ function wPlan(id){
 }
 function renderAll(){
   if(wEditId&&!S.wait.some(w=>w.id===wEditId))wReset();
-  subDl.innerHTML=Object.keys(S.colors).map(n=>`<option value="${esc(n)}">`).join('');
   const items=S.tasks.map(t=>({t,dl:t.deadline,done:t.steps.length>0&&t.steps.every(s=>s.done)})).concat(S.wait.map(w=>({w,dl:w.deadline||'',done:w.done})));
   if(!items.length){allList.innerHTML='<div class="empty">Na razie pusto.</div>';return}
   items.sort((a,b)=>!a.dl&&!b.dl?0:!a.dl?1:!b.dl?-1:a.dl.localeCompare(b.dl));
@@ -708,16 +707,18 @@ subjList.addEventListener('click',e=>{
   if(!kb&&!cb)return;
   if(kb)subjEdit.kind=kb.dataset.kind;if(cb)subjEdit.col=+cb.dataset.c;renderSubj();
 });
-function showSubs(all){
-  const q=all?'':fSub.value.trim().toLowerCase(),L=Object.keys(S.colors).filter(s=>s.toLowerCase().includes(q)).sort((a,b)=>a.localeCompare(b,'pl'));
-  subs.innerHTML=L.map(s=>`<div data-s="${esc(s)}"><i style="background:${COLORS[S.colors[s]][0]};border:2px solid ${COLORS[S.colors[s]][1]}"></i><span>${subjHTML(s)}</span></div>`).join('');
-  subs.hidden=!L.length;
+function showSubs(inp,dd,all){
+  const q=all?'':inp.value.trim().toLowerCase(),L=Object.keys(S.colors).filter(s=>s.toLowerCase().includes(q)).sort((a,b)=>a.localeCompare(b,'pl'));
+  dd.innerHTML=L.map(s=>`<div data-s="${esc(s)}"><i style="background:${COLORS[S.colors[s]][0]};border:2px solid ${COLORS[S.colors[s]][1]}"></i><span>${subjHTML(s)}</span></div>`).join('');
+  dd.hidden=!L.length;
 }
-function toggleSubs(){if(subs.hidden){showSubs(true);fSub.focus()}else subs.hidden=true}
-fSub.addEventListener('focus',()=>showSubs(true));
-fSub.addEventListener('input',()=>showSubs(false));
-subs.addEventListener('pointerdown',e=>{const d=e.target.closest('[data-s]');if(!d)return;e.preventDefault();fSub.value=d.dataset.s;selCol=cIdx(fSub.value);subs.hidden=true;render()});
-document.addEventListener('pointerdown',e=>{if(!e.target.closest('.combo'))subs.hidden=true});
+function toggleSubs(inp,dd){if(dd.hidden){showSubs(inp,dd,true);inp.focus()}else dd.hidden=true}
+for(const[inp,dd]of[[fSub,subs],[wSub,wSubs]]){
+  inp.addEventListener('focus',()=>showSubs(inp,dd,true));
+  inp.addEventListener('input',()=>showSubs(inp,dd,false));
+  dd.addEventListener('pointerdown',e=>{const d=e.target.closest('[data-s]');if(!d)return;e.preventDefault();inp.value=d.dataset.s;dd.hidden=true;if(inp===fSub){selCol=cIdx(fSub.value);render()}});
+}
+document.addEventListener('pointerdown',e=>{const c=e.target.closest('.combo');if(!c||!c.contains(subs))subs.hidden=true;if(!c||!c.contains(wSubs))wSubs.hidden=true});
 fSub.addEventListener('change',()=>{if(Object.hasOwn(S.colors,fSub.value)){selCol=cIdx(fSub.value);render()}});
 
 S=load();
