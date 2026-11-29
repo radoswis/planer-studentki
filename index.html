@@ -416,7 +416,9 @@ function render(){
   wk.textContent=my!==ey?`${+m.slice(8)}.${m.slice(5,7)}.${my} – ${+e.slice(8)}.${e.slice(5,7)}.${ey}`
     :`${+m.slice(8)}.${m.slice(5,7)} – ${+e.slice(8)}.${e.slice(5,7)}${ey!==Y?' '+ey:''}`;
   if(!jump.hidden&&!jump.contains(document.activeElement))renderJump();
-  legend.innerHTML=[...new Set(S.tasks.map(t=>t.subject))].map(s=>`<span style="color:${col(s)[1]}">● ${subjHTML(s)}</span>`).join('');
+  // legenda: tylko przedmioty widoczne w tym tygodniu (kroki, deadline'y, a w bieżącym tygodniu też zaległe)
+  const inWk=d=>d>=m&&d<=e,vis=t=>inWk(t.deadline)||t.steps.some(s=>inWk(s.date)||(week===0&&!s.done&&s.date<t0));
+  legend.innerHTML=[...new Set(S.tasks.filter(vis).map(t=>t.subject))].map(s=>`<span style="color:${col(s)[1]}">● ${subjHTML(s)}</span>`).join('');
   const blk=(t,s,k)=>{const[bg,fg]=col(t.subject);return`<div class="blk${s.done?' done':''}" style="background:${bg};color:${fg}" data-t="${t.id}" data-k="${k}" onclick="toggle(${t.id},${k})">${s.done?'✓ ':''}${esc(s.text)} <small>· ${subjHTML(t.subject)}</small></div>`};
   let h='';
   if(week===0){
