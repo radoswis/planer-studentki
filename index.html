@@ -73,6 +73,10 @@ textarea{min-height:70px;resize:vertical}
 .hint{font-size:12px;color:#6f6f6a;margin-top:8px}
 .sync{font-size:12px;color:#6f6f6a;text-align:center;margin:-2px 0 6px}.sync.err{color:#a32d2d}
 .late{background:#fbe9e9;border-radius:10px;padding:8px 10px;margin-bottom:6px}.late b{font-size:13px;color:#a32d2d;display:block;margin-bottom:5px}
+.ovt{border-top:1px solid #f0caca;padding:8px 0 4px}.ovt.hl{animation:hl 1.6s ease-out}.ovh{font-size:13px;color:#5c1f1f;margin-bottom:5px}
+.ovb{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}.ovb .btn2{flex:1 1 auto;min-height:44px;padding:8px 10px}.ovb .btn2.pri{background:#2c2c2a;color:#fff;border-color:#2c2c2a}.ovb .btn2:disabled{opacity:.6}
+.ovd label{margin-top:4px;color:#5c1f1f}.ovd input{margin-bottom:6px}
+.ovl{border:0;background:none;padding:4px 0;font:inherit;color:inherit;text-decoration:underline;cursor:pointer}
 .toast{position:fixed;left:12px;right:12px;bottom:64px;max-width:496px;margin:0 auto;background:#2c2c2a;color:#fff;border-radius:12px;padding:12px 14px;font-size:14px;display:flex;align-items:center;gap:10px;z-index:30;box-shadow:0 6px 18px rgba(0,0,0,.25)}
 .toast span{flex:1}.toast button{background:none;border:1px solid #fff;color:#fff;border-radius:8px;padding:8px 12px;font-size:14px;font-weight:600}
 .btn:disabled{opacity:.6}
@@ -375,35 +379,132 @@ async function saveEdit(){
 }
 function alertMsg(m){let e=document.getElementById('err');if(!e){e=document.createElement('div');e.id='err';e.style.cssText='color:#a32d2d;font-size:13px;margin-top:8px';document.querySelector('#list .btn').after(e)}e.textContent=m;setTimeout(()=>e.textContent='',5000)}
 
+// ===== Przeplanowanie i zadania po terminie =====
+// liczba + polska odmiana: pl(2,'krok','kroki','kroków') → "2 kroki"
+const pl=(n,a,b,c)=>`${n} ${n===1?a:n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?b:c}`;
+// data DD.MM (z rokiem, gdy to nie jest bieżący rok)
+const dm=d=>`${d.slice(8)}.${d.slice(5,7)}${d.slice(0,4)!==today().slice(0,4)?'.'+d.slice(0,4):''}`;
+// Po terminie: deadline minął (albo go brak), a zostały niezrobione kroki z minionych dni.
+// Takich zadań nie da się przeplanować przed terminem – w kalendarzu mają własne działania (nowy termin, od dziś, zrobione).
+const overdue=(t0=today())=>S.tasks.filter(t=>t.deadline<t0&&t.steps.some(s=>!s.done&&s.date<t0));
+// stan zadań przed akcją – do „Cofnij”
+const snap=ts=>new Map(ts.map(t=>[t.id,{deadline:t.deadline,steps:JSON.stringify(t.steps)}]));
+// Cofa akcję: przywraca tylko to, co zmieniła (daty kroków, „zrobione”, termin). Kroki dopasowujemy po tekście,
+// więc pozostałe zmiany zrobione w międzyczasie zostają.
+function undoSnap(before,what){
+  if(locked()){toast(BUSY_MSG);return false}
+  let any=false;
+  S.tasks.forEach(t=>{const b=before.get(t.id);if(!b)return;any=true;
+    if(what.deadline&&t.deadline===what.deadline)t.deadline=b.deadline;
+    const old=JSON.parse(b.steps),used=new Set();
+    t.steps=t.steps.map(c=>{const k=old.findIndex((o,i)=>!used.has(i)&&o.text===c.text);if(k<0)return c;used.add(k);
+      return{...c,...(what.dates?{date:old[k].date}:{}),...(what.done?{done:old[k].done}:{})}});
+  });
+  if(!any){toast('Nie da się cofnąć – zadanie zostało usunięte.');return false}
+  save();render();return true;
+}
+// Nowe daty niezrobionych kroków: AI (max 40 kroków; nazwy zostają, liczba dat musi się zgadzać), a gdy zawiedzie – prosty algorytm.
+// how: 'ai' | 'fb' (AI nie odpowiedziało) | 'big' (ponad 40 kroków – bez AI)
+async function replanDates(t,open){
+  const ai=open.length<=40?await aiPlan(t,open.map(s=>s.text)):null;
+  if(ai&&ai.length===open.length)return{how:'ai',dates:ai.map((s,k)=>DT.test(s.date)?s.date:open[k].date)};
+  return{how:open.length>40?'big':'fb',dates:schedule(open,t.deadline,t.id).map(s=>s.date)};
+}
 // Przeplanuj: AI rozkłada od nowa niezrobione kroki (z zaległymi), z uwzględnieniem próśb z opisu. Zrobione zostają.
+// Termin dziś: jedyny możliwy dzień to dziś, więc niezrobione kroki trafiają na dziś (bez AI).
+// Zadania po terminie pomijamy – przed terminem nie ma już dni; mają własne działania w sekcji „Po terminie”.
 async function replanAll(){
-  const t0=today(),todo=S.tasks.filter(t=>t.deadline>t0&&t.steps.some(s=>!s.done));
-  if(!todo.length)return toast('Nie ma nic do przeplanowania.');
+  const t0=today(),over=overdue(t0).length;
+  const todo=S.tasks.filter(t=>t.deadline>t0?t.steps.some(s=>!s.done):t.deadline===t0&&t.steps.some(s=>!s.done&&s.date!==t0));
+  if(!todo.length){
+    if(over)return showOver(`${pl(over,'zadanie ma','zadania mają','zadań ma')} miniony termin, więc nie da się ${over===1?'go':'ich'} przeplanować. Wybierz, co z ${over===1?'nim':'nimi'} zrobić, w sekcji „Po terminie”.`);
+    return toast('Nie ma nic do przeplanowania.');
+  }
   if(locked())return toast(BUSY_MSG);
-  // do cofnięcia zapamiętujemy tylko kroki przeplanowywanych zadań
-  const before=new Map(todo.map(t=>[t.id,JSON.stringify(t.steps)]));let fb=0,big=0;lockOn();rBtn.disabled=true;
+  // do cofnięcia zapamiętujemy tylko przeplanowywane zadania
+  const before=snap(todo);let ai=0,fb=0,big=0,td=0;lockOn();rBtn.disabled=true;
   try{
     for(const [i,t] of todo.entries()){
       rBtn.textContent=`Przeplanowuję z AI… ${i+1}/${todo.length}`;
-      const open=t.steps.filter(s=>!s.done);
-      // AI dostaje max 40 kroków; zawsze zachowujemy oryginalne nazwy, a liczba kroków musi się zgadzać
-      if(open.length>40)big++;
-      const ai=open.length<=40?await aiPlan(t,open.map(s=>s.text)):null;
-      let dates;
-      if(ai&&ai.length===open.length)dates=ai.map((s,k)=>DT.test(s.date)?s.date:open[k].date);
-      else{if(open.length<=40)fb++;dates=schedule(open,t.deadline,t.id).map(s=>s.date)}
+      const open=t.steps.filter(s=>!s.done);let dates;
+      if(t.deadline===t0){td++;dates=open.map(()=>t0)}
+      else{const r=await replanDates(t,open);dates=r.dates;if(r.how==='ai')ai++;else if(r.how==='big')big++;else fb++}
       // stan kroków czytamy po odpowiedzi AI: krok odhaczony w międzyczasie zostaje zrobiony i nie dostaje nowej daty
       t.steps=t.steps.map(s=>{const k=open.indexOf(s);return k<0||s.done?s:{...s,date:dates[k]}});
     }
   }finally{lockOff();rBtn.disabled=false;rBtn.textContent='↻ Przeplanuj wszystko'}
   save();render();
-  const why=[fb&&`${fb} zad. prostszym algorytmem – AI nie odpowiada`,big&&`${big} zad. ma ponad 40 kroków, więc ułożono je prostszym algorytmem`].filter(Boolean);
-  toast(why.length?`Przeplanowano (${why.join('; ')}).`:'Przeplanowano z AI.','↶ Cofnij',()=>{
-    if(locked())return toast(BUSY_MSG);
-    // cofamy tylko daty kroków przeplanowanych zadań; nazwy, odhaczenia i inne zmiany zostają
-    S.tasks.forEach(t=>{if(!before.has(t.id))return;const old=JSON.parse(before.get(t.id)),used=new Set();
-      t.steps=t.steps.map(c=>{const k=old.findIndex((o,i)=>!used.has(i)&&o.text===c.text);if(k<0)return c;used.add(k);return{...c,date:old[k].date}})});
-    save();render();toast('Przywrócono poprzedni plan.')},15000);
+  const why=[fb&&`${fb} zad. prostszym algorytmem – AI nie odpowiada`,big&&`${big} zad. ma ponad 40 kroków, więc ułożono je prostszym algorytmem`,
+    td&&`${td} zad. z terminem dziś – kroki przeniesiono na dziś`,over&&`${over} zad. po terminie pominięto – zobacz „Po terminie”`].filter(Boolean);
+  // cofamy tylko daty kroków przeplanowanych zadań; nazwy, odhaczenia i inne zmiany zostają
+  toast(`Przeplanowano${ai?' z AI':''}${why.length?` (${why.join('; ')})`:''}.`,'↶ Cofnij',()=>{if(undoSnap(before,{dates:1}))toast('Przywrócono poprzedni plan.')},15000);
+}
+// Kalendarz w bieżącym tygodniu, przewinięty do sekcji „Po terminie” (albo do jednego zadania w niej)
+function showOver(msg,id){
+  tab('cal');week=0;render();
+  const el=id!=null?days.querySelector(`[data-ov="${id}"]`):document.getElementById('overSec');
+  if(el){el.scrollIntoView({block:'center',behavior:'smooth'});if(id!=null){el.classList.remove('hl');void el.offsetWidth;el.classList.add('hl')}}
+  if(msg)toast(msg,null,null,8000);
+}
+let ovEdit=null; // otwarty wybór nowego terminu: {id,val,busy}
+function ovOpen(id){if(locked())return toast(BUSY_MSG);ovEdit={id,val:'',busy:false};render();document.getElementById('ovIn')?.focus({preventScroll:true})}
+function ovClose(){if(ovEdit?.busy)return;ovEdit=null;render()}
+function ovSet(v){if(ovEdit&&!ovEdit.busy)ovEdit.val=v}
+// Nowy termin zadania po terminie: zapis deadline'u i rozplanowanie niezrobionych kroków (AI albo prosty algorytm)
+async function newDeadline(id){
+  if(ovEdit?.busy)return;
+  const t=S.tasks.find(x=>x.id===id),t0=today();
+  if(!t){ovEdit=null;render();return toast('To zadanie zostało usunięte (np. na innym urządzeniu).')}
+  if(locked())return toast(BUSY_MSG);
+  const mine=ovEdit?.id===id,inp=mine&&document.getElementById('ovIn'),dl=(inp&&inp.value)||(mine&&ovEdit.val)||'';
+  if(!DT.test(dl))return toast('Wybierz nowy termin.');
+  if(dl<=t0)return toast('Nowy termin musi być w przyszłości.');
+  if(dl>'2100-12-31')return toast('Wybierz termin najpóźniej w 2100 roku.');
+  const open=t.steps.filter(s=>!s.done),before=snap([t]);
+  ovEdit={id,val:dl,busy:true};lockOn();render();
+  let r={how:'none',dates:[]};
+  try{if(open.length)r=await replanDates({...t,deadline:dl},open)}finally{ovEdit=null;lockOff()}
+  // w trakcie planowania zadanie mogło zostać usunięte
+  if(!S.tasks.includes(t)){render();return toast('To zadanie zostało usunięte – termin nie został zmieniony.')}
+  t.deadline=dl;
+  // krok odhaczony w trakcie planowania zostaje zrobiony i nie dostaje nowej daty
+  t.steps=t.steps.map(s=>{const k=open.indexOf(s);return k<0||s.done?s:{...s,date:r.dates[k]}});
+  save();render();
+  const how={ai:' – kroki rozplanowano z AI',fb:' – AI nie odpowiada, kroki ułożono prostszym algorytmem',big:' – ponad 40 kroków, ułożono je prostszym algorytmem',none:''}[r.how];
+  toast(`Nowy termin: ${dm(dl)}${how}.`,'↶ Cofnij',()=>{if(undoSnap(before,{dates:1,deadline:dl}))toast('Przywrócono poprzedni termin i plan.')},15000);
+}
+// Od dziś: zaległe kroki zadania po terminie trafiają na najbliższe dni od dziś (max 2 kroki dziennie z tego zadania), termin bez zmian
+function fromToday(id){
+  if(locked())return toast(BUSY_MSG);
+  const t=S.tasks.find(x=>x.id===id),t0=today();if(!t)return;
+  const late=t.steps.filter(s=>!s.done&&s.date<t0);if(!late.length)return;
+  const before=snap([t]),n={};
+  t.steps.forEach(s=>{if(!s.done&&s.date>=t0)n[s.date]=(n[s.date]||0)+1});
+  let d=t0;
+  t.steps=t.steps.map(s=>{if(!late.includes(s))return s;while((n[d]||0)>=2)d=addD(d,1);n[d]=(n[d]||0)+1;return{...s,date:d}});
+  save();render();
+  toast(`Przeniesiono ${pl(late.length,'krok','kroki','kroków')} ${d===t0?'na dziś':`– od dziś do ${dm(d)}`}.`,'↶ Cofnij',()=>{if(undoSnap(before,{dates:1}))toast('Przywrócono poprzednie daty.')},15000);
+}
+// Zrobione: całe zadanie po terminie oznaczamy jako zrobione
+function allDone(id){
+  if(locked())return toast(BUSY_MSG);
+  const t=S.tasks.find(x=>x.id===id);if(!t)return;
+  const open=t.steps.filter(s=>!s.done);if(!open.length)return;
+  const before=snap([t]);open.forEach(s=>s.done=true);
+  save();render();
+  toast(`Oznaczono jako zrobione: ${pl(open.length,'krok','kroki','kroków')}.`,'↶ Cofnij',()=>{if(undoSnap(before,{done:1}))toast('Przywrócono niezrobione kroki.')},15000);
+}
+// Jedno zadanie w sekcji „Po terminie”: zaległe kroki + działania (albo wybór nowego terminu)
+function ovHTML(t,t0,blk){
+  const e=ovEdit&&ovEdit.id===t.id?ovEdit:null,ttl=esc(t.title||t.subject),dis=e?.busy?' disabled':'';
+  const name=t.title&&t.title!==t.subject?`${esc(t.title)} <small>· ${subjHTML(t.subject)}</small>`:subjHTML(t.subject);
+  const steps=t.steps.map((s,k)=>!s.done&&s.date<t0?blk(t,s,k):'').join('');
+  const act=e?`<div class="ovd"><label for="ovIn">Nowy termin</label><input id="ovIn" type="date" min="${addD(t0,1)}" max="2100-12-31" value="${esc(e.val)}"${dis} oninput="ovSet(this.value)" onchange="ovSet(this.value)" onkeydown="if(event.key==='Enter')newDeadline(${t.id});else if(event.key==='Escape')ovClose()"></div>`
+      +`<div class="ovb"><button type="button" class="btn2 pri"${dis} onclick="newDeadline(${t.id})">${e.busy?'Planuję z AI…':'Zapisz i rozplanuj'}</button><button type="button" class="btn2"${dis} onclick="ovClose()">Anuluj</button></div>`
+    :`<div class="ovb"><button type="button" class="btn2" aria-label="Nowy termin: ${ttl}" onclick="ovOpen(${t.id})">Nowy termin</button>`
+      +`<button type="button" class="btn2" aria-label="Przenieś zaległe kroki od dziś: ${ttl}" onclick="fromToday(${t.id})">Od dziś</button>`
+      +`<button type="button" class="btn2" aria-label="Oznacz całe zadanie jako zrobione: ${ttl}" onclick="allDone(${t.id})">✓ Zrobione</button></div>`;
+  return`<div class="ovt" data-ov="${t.id}"><div class="ovh"><strong>${name}</strong> – ${t.deadline?`termin minął ${dm(t.deadline)}`:'bez terminu'}</div>${steps}${act}</div>`;
 }
 function toggle(id,i){if(dragged)return;const t=S.tasks.find(t=>t.id===id);if(!t||!t.steps[i])return;t.steps[i].done=!t.steps[i].done;save();render()}
 function del(id){if(!confirm('Usunąć zadanie?'))return;S.tasks=S.tasks.filter(t=>t.id!==id);save();render()}
@@ -420,10 +521,15 @@ function render(){
   if(!jump.hidden&&!jump.contains(document.activeElement))renderJump();
   legend.innerHTML=[...new Set(S.tasks.map(t=>t.subject))].map(s=>`<span style="color:${col(s)[1]}">● ${subjHTML(s)}</span>`).join('');
   const blk=(t,s,k)=>{const[bg,fg]=col(t.subject);return`<div class="blk${s.done?' done':''}" style="background:${bg};color:${fg}" data-t="${t.id}" data-k="${k}" onclick="toggle(${t.id},${k})">${s.done?'✓ ':''}${esc(s.text)} <small>· ${subjHTML(t.subject)}</small></div>`};
+  const ov=overdue(t0),ovFocus=document.activeElement?.id==='ovIn';
+  // zadanie przestało być po terminie (np. zmiana na innym urządzeniu) – zamykamy wybór nowego terminu
+  if(ovEdit&&!ovEdit.busy&&!ov.some(t=>t.id===ovEdit.id))ovEdit=null;
   let h='';
   if(week===0){
-    const late=[];S.tasks.forEach(t=>t.steps.forEach((s,k)=>{if(!s.done&&s.date<t0)late.push(blk(t,s,k))}));
+    // zaległe kroki zadań, które mają jeszcze termin (dziś lub później) – te obejmuje „Przeplanuj wszystko”
+    const late=[];S.tasks.forEach(t=>{if(t.deadline>=t0)t.steps.forEach((s,k)=>{if(!s.done&&s.date<t0)late.push(blk(t,s,k))})});
     if(late.length)h+=`<div class="late"><b>⚠ Zaległe (${late.length}) – stuknij, gdy zrobione, przytrzymaj i przeciągnij na dzień albo użyj „Przeplanuj wszystko”</b>${late.join('')}</div>`;
+    if(ov.length)h+=`<div class="late" id="overSec"><b>⏰ Po terminie (${ov.length}) – tych kroków nie da się już zrobić przed terminem. Ustaw nowy termin, przenieś kroki od dziś albo oznacz zadanie jako zrobione.</b>${ov.map(t=>ovHTML(t,t0,blk)).join('')}</div>`;
   }
   for(let i=0;i<7;i++){
     const d=addD(m,i),dt=new Date(d+'T12:00');
@@ -438,6 +544,7 @@ function render(){
     h+=`<div class="day${d===t0?' today':''}" data-d="${d}"><div class="dl">${DAYS[dt.getDay()]}<br>${dt.getDate()}</div><div style="flex:1">${c||'<div class="empty">wolne</div>'}</div></div>`;
   }
   days.innerHTML=h;
+  if(ovFocus)document.getElementById('ovIn')?.focus({preventScroll:true});
   renderSubj();
   tasks.innerHTML=S.tasks.length?S.tasks.slice().sort((a,b)=>a.deadline<b.deadline?-1:1).map(t=>{
     const[bg,fg]=col(t.subject),d=t.steps.filter(s=>s.done).length;
@@ -578,7 +685,7 @@ function renderAll(){renderPick();
   const items=S.tasks.map(t=>({t,dl:t.deadline,done:t.steps.length>0&&t.steps.every(s=>s.done)})).concat(S.wait.map(w=>({w,dl:w.deadline||'',done:w.done})));
   if(!items.length){allList.innerHTML='<div class="empty">Na razie pusto.</div>';return}
   items.sort((a,b)=>!a.dl&&!b.dl?0:!a.dl?1:!b.dl?-1:a.dl.localeCompare(b.dl));
-  let h='',last=null;const t0=today();
+  let h='',last=null;const t0=today(),ovIds=new Set(overdue(t0).map(t=>t.id));
   for(const it of items){
     const o=it.t||it.w,[bg,fg]=col(o.subject);
     const grp=it.dl?MON[+it.dl.slice(5,7)-1]+' '+it.dl.slice(0,4):'Bez daty';
@@ -586,7 +693,8 @@ function renderAll(){renderPick();
     const name=o.title&&o.title!==o.subject?`<b>${esc(o.title)}</b>${o.subject?` <small>· ${subjHTML(o.subject)}</small>`:''}`:`<b>${o.subject?subjHTML(o.subject):esc(o.title||'(bez nazwy)')}</b>`;
     const date=it.dl?`${it.dl.slice(8)}.${it.dl.slice(5,7)}`:'';
     const info=it.t?`${calI(it.dl)} w kalendarzu · ${it.t.steps.filter(s=>s.done).length}/${it.t.steps.length} kroków`:'⏳ poczekalnia';
-    const st=it.done?'✓ zrobione':(it.dl&&it.dl<t0?'po terminie':'');
+    // zadanie z sekcji „Po terminie” – napis prowadzi do niej w kalendarzu
+    const st=it.done?'✓ zrobione':it.t&&ovIds.has(o.id)?`<button type="button" class="ovl" onclick="showOver(null,${o.id})">po terminie ›</button>`:(it.dl&&it.dl<t0?'po terminie':'');
     const btns=it.w?`<span style="white-space:nowrap"><button class="x" style="color:${fg}" title="Zrobione" onclick="wDone(${o.id})">${o.done?'↶':'✓'}</button>${o.done?'':`<button class="x" style="color:${fg}" title="Rozplanuj" onclick="wPlan(${o.id})">${calI(it.dl)}</button>`}<button class="x" style="color:${fg}" title="Edytuj" onclick="wEdit(${o.id})">✎</button><button class="x" style="color:${fg}" onclick="wDel(${o.id})">✕</button></span>`:`<span style="white-space:nowrap"><button class="x" style="color:${fg}" title="Edytuj" onclick="edit(${o.id})">✎</button><button class="x" style="color:${fg}" onclick="del(${o.id})">✕</button></span>`;
     h+=`<div class="card" style="background:${bg};color:${fg};${it.done?'opacity:.55':''}"><div>${name}<br><small>${[date,info,st].filter(Boolean).join(' · ')}</small></div>${btns}</div>`;
   }
