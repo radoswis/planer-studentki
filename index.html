@@ -19,7 +19,7 @@ main{max-width:520px;margin:0 auto;padding:12px 14px 90px}
 .tabs button.on{color:#2c2c2a;font-weight:600}
 h1{font-size:20px;font-weight:600;margin:6px 0 12px}
 label{display:block;font-size:13px;color:#777;margin:10px 0 4px}
-input,textarea{width:100%;padding:10px;border:1px solid #ddd9cf;border-radius:10px;font:inherit;background:#fff}
+input,textarea,select{width:100%;padding:10px;border:1px solid #ddd9cf;border-radius:10px;font:inherit;background:#fff}
 textarea{min-height:70px;resize:vertical}
 .btn{width:100%;padding:12px;border:0;border-radius:10px;background:#2c2c2a;color:#fff;font-size:15px;margin-top:12px}
 .btn2{padding:8px 12px;border:1px solid #ddd9cf;border-radius:10px;background:#fff;font-size:14px}
@@ -96,6 +96,7 @@ textarea{min-height:70px;resize:vertical}
 </section>
 <section id="list" hidden>
   <h1 id="fHead">Nowe zadanie</h1>
+  <div id="fPickW"><label>Wybierz zadanie z poczekalni</label><select id="fPick" onchange="this.value?wPlan(+this.value):(cancelEdit(),render())"></select></div>
   <label>Nazwa zadania</label><input id="fTitle" placeholder="np. Przygotowanie na zjazd">
   <label>Przedmiot</label><div class="combo"><input id="fSub" placeholder="np. Psychologia poznawcza" autocomplete="off"><button type="button" class="cbtn" onclick="toggleSubs()">▾</button><div id="subs" class="dd" hidden></div></div>
   <label>Co dokładnie jest do zrobienia</label><textarea id="fDesc" maxlength="2000" placeholder="Pisz swobodnie, np.: przeczytać rozdz. 3–5, prezentacja na 10 min. W środy pracuję, w weekendy nie mam czasu."></textarea>
@@ -566,7 +567,12 @@ function wPlan(id){
   render();tab('list');scrollTo(0,0);fDesc.focus();
   toast('Opisz, co jest do zrobienia, i stuknij „Dodaj i rozplanuj”.');
 }
-function renderAll(){
+function renderPick(){
+  const ws=S.wait.filter(w=>!w.done).sort((a,b)=>(a.deadline||'9').localeCompare(b.deadline||'9'));
+  fPickW.hidden=!ws.length;
+  fPick.innerHTML='<option value="">— nowe zadanie —</option>'+ws.map(w=>`<option value="${w.id}"${w.id===fromWait?' selected':''}>${esc(w.title)}${w.subject&&w.subject!==w.title?' · '+esc(w.subject):''}${w.deadline?' · '+w.deadline.slice(8)+'.'+w.deadline.slice(5,7):''}</option>`).join('');
+}
+function renderAll(){renderPick();
   if(wEditId&&!S.wait.some(w=>w.id===wEditId))wReset();
   subDl.innerHTML=Object.keys(S.colors).map(n=>`<option value="${esc(n)}">`).join('');
   const items=S.tasks.map(t=>({t,dl:t.deadline,done:t.steps.length>0&&t.steps.every(s=>s.done)})).concat(S.wait.map(w=>({w,dl:w.deadline||'',done:w.done})));
