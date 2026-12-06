@@ -96,6 +96,7 @@ textarea{min-height:70px;resize:vertical}
   <div class="legend" id="legend"></div>
   <div id="days"></div>
   <button class="btn" id="rBtn" onclick="replanAll()">↻ Przeplanuj wszystko</button>
+  <button class="btn2" id="uBtn" hidden style="width:100%;min-height:44px;margin-top:8px" onclick="undoReplan(true)"></button>
   <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony.</div>
 </section>
 <section id="list" hidden>
@@ -436,8 +437,24 @@ async function replanAll(){
   save();render();
   const why=[fb&&`${fb} zad. prostszym algorytmem – AI nie odpowiada`,big&&`${big} zad. ma ponad 40 kroków, więc ułożono je prostszym algorytmem`,
     td&&`${td} zad. z terminem dziś – kroki przeniesiono na dziś`,over&&`${over} zad. po terminie pominięto – zobacz „Po terminie”`].filter(Boolean);
-  // cofamy tylko daty kroków przeplanowanych zadań; nazwy, odhaczenia i inne zmiany zostają
-  toast(`Przeplanowano${ai?' z AI':''}${why.length?` (${why.join('; ')})`:''}.`,'↶ Cofnij',()=>{if(undoSnap(before,{dates:1}))toast('Przywrócono poprzedni plan.')},15000);
+  setUndo(before);
+  toast(`Przeplanowano${ai?' z AI':''}${why.length?` (${why.join('; ')})`:''}.`,'↶ Cofnij',()=>undoReplan(false),15000);
+}
+// Ostatnie przeplanowanie da się cofnąć także później: przycisk pod „Przeplanuj wszystko” (na tym urządzeniu, przez 7 dni).
+// Cofamy tylko daty kroków przeplanowanych zadań; nazwy, odhaczenia i inne zmiany zostają.
+const UNDO='planer_undo',UNDO_DAYS=7;
+function getUndo(){try{const u=JSON.parse(localStorage.getItem(UNDO));if(u&&Array.isArray(u.before)&&Date.now()-u.at<UNDO_DAYS*864e5)return u}catch(e){}return null}
+function setUndo(before){try{if(before)localStorage.setItem(UNDO,JSON.stringify({at:Date.now(),before:[...before]}));else localStorage.removeItem(UNDO)}catch(e){}renderUndo()}
+function renderUndo(){
+  const u=getUndo();uBtn.hidden=!u;if(!u)return;
+  const d=new Date(u.at),day=iso(d),hm=`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  uBtn.textContent=`↶ Cofnij przeplanowanie (${day===today()?'dziś':dm(day)} ${hm})`;
+}
+function undoReplan(ask){
+  const u=getUndo();if(!u){renderUndo();return toast('Nie ma czego cofnąć.')}
+  if(ask&&!confirm('Przywrócić daty kroków sprzed ostatniego przeplanowania? Odhaczenia i inne zmiany zostaną.'))return;
+  if(undoSnap(new Map(u.before),{dates:1})){setUndo(null);toast('Przywrócono poprzedni plan.')}
+  else if(!locked())setUndo(null); // przeplanowanych zadań już nie ma
 }
 // Kalendarz w bieżącym tygodniu, przewinięty do sekcji „Po terminie” (albo do jednego zadania w niej)
 function showOver(msg,id){
@@ -553,6 +570,7 @@ function render(){
   }).join(''):'<div class="empty">Dodaj pierwsze zadanie powyżej.</div>';
   renderAll();
   fCol.innerHTML=COLORS.map((c,i)=>`<span style="background:${c[0]}" class="${i===selCol?'sel':''}" onclick="selCol=${i};render()"></span>`).join('');
+  renderUndo();
 }
 // ===== Szybki skok do miesiąca / dnia =====
 const MS=['Sty','Lut','Mar','Kwi','Maj','Cze','Lip','Sie','Wrz','Paź','Lis','Gru'];
