@@ -38,9 +38,16 @@ function clean(d) {
       steps: objs(t.steps).map(s => ({ text: str(s.text, 500), date: date(s.date), done: s.done === true }))
     })),
     colors,
-    wait: objs(d.wait).map(w => ({ id: id(w.id), title: str(w.title, 500), subject: str(w.subject, 200), deadline: date(w.deadline), done: w.done === true }))
+    wait: objs(d.wait).map(w => ({ id: id(w.id), title: str(w.title, 500), subject: str(w.subject, 200), deadline: date(w.deadline), done: w.done === true })),
+    // historia przeplanowań: plan (daty kroków, termin) sprzed każdej zmiany; max 10 najnowszych
+    hist: objs(d.hist).map(h => ({
+      id: id(h.id), at: Number.isSafeInteger(Number(h.at)) ? Number(h.at) : 0, kind: HIST_KINDS.includes(h.kind) ? h.kind : 'replan',
+      dl: h.dl === true, label: str(h.label, 200),
+      tasks: objs(h.tasks).slice(0, 200).map(t => ({ id: id(t.id), deadline: date(t.deadline), steps: objs(t.steps).slice(0, 300).map(s => ({ text: str(s.text, 500), date: date(s.date) })) }))
+    })).sort((a, b) => b.at - a.at).slice(0, HIST_MAX)
   };
 }
+const HIST_KINDS = ['replan', 'deadline', 'fromToday', 'restore'], HIST_MAX = 10;
 
 // Dane planera – jeden Durable Object dla wszystkich urządzeń. Każde żądanie czyta i zapisuje stan oraz kopie
 // we własnej pamięci obiektu bez czekania na zewnętrzne usługi pomiędzy – dzięki temu nic się nie przeplata.

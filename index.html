@@ -96,7 +96,8 @@ textarea{min-height:70px;resize:vertical}
   <div class="legend" id="legend"></div>
   <div id="days"></div>
   <button class="btn" id="rBtn" onclick="replanAll()">↻ Przeplanuj wszystko</button>
-  <button class="btn2" id="uBtn" hidden style="width:100%;min-height:44px;margin-top:8px" onclick="undoReplan(true)"></button>
+  <button class="btn2" id="hBtn" hidden style="width:100%;min-height:44px;margin-top:8px" aria-controls="histList" aria-expanded="false" onclick="toggleHist()"></button>
+  <div id="histList" hidden></div>
   <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony.</div>
 </section>
 <section id="list" hidden>
@@ -153,6 +154,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const LS='planer';
 // Porządkuje dane (typy, daty RRRR-MM-DD, id liczbowe) – nic z chmury/pamięci nie wstrzyknie kodu. Ta sama funkcja jest w worker.js
 const DT=/^\d{4}-\d{2}-\d{2}$/;
+const HIST_KINDS=['replan','deadline','fromToday','restore'],HIST_MAX=10;
 function norm(d){
   d=d&&typeof d==='object'?d:{};let n=0;
   const id=v=>{v=Number(v);return Number.isSafeInteger(v)?v:Date.now()+ ++n};
@@ -167,7 +169,12 @@ function norm(d){
     tasks:objs(d.tasks).map(t=>({id:id(t.id),title:str(t.title,500),subject:str(t.subject,200),desc:str(t.desc,4000),deadline:date(t.deadline),
       steps:objs(t.steps).map(s=>({text:str(s.text,500),date:date(s.date),done:s.done===true}))})),
     colors,
-    wait:objs(d.wait).map(w=>({id:id(w.id),title:str(w.title,500),subject:str(w.subject,200),deadline:date(w.deadline),done:w.done===true}))
+    wait:objs(d.wait).map(w=>({id:id(w.id),title:str(w.title,500),subject:str(w.subject,200),deadline:date(w.deadline),done:w.done===true})),
+    // historia przeplanowań: plan (daty kroków, termin) sprzed każdej zmiany; max 10 najnowszych (to samo w worker.js)
+    hist:objs(d.hist).map(h=>({id:id(h.id),at:Number.isSafeInteger(Number(h.at))?Number(h.at):0,kind:HIST_KINDS.includes(h.kind)?h.kind:'replan',
+      dl:h.dl===true,label:str(h.label,200),
+      tasks:objs(h.tasks).slice(0,200).map(t=>({id:id(t.id),deadline:date(t.deadline),steps:objs(t.steps).slice(0,300).map(s=>({text:str(s.text,500),date:date(s.date)}))}))
+    })).sort((a,b)=>b.at-a.at).slice(0,HIST_MAX)
   };
   // każdy używany przedmiot musi być na liście (np. po zmianie nazwy na jednym urządzeniu i edycji na drugim)
   for(const x of[...out.tasks,...out.wait])if(x.subject&&x.subject!=='__proto__'&&!Object.hasOwn(colors,x.subject))colors[x.subject]=0;
@@ -205,15 +212,16 @@ function merge3(b,l,r){
   };
   const ent=o=>Object.entries(o);
   return norm({tasks:part(b.tasks,l.tasks,r.tasks,t=>t.id),wait:part(b.wait,l.wait,r.wait,w=>w.id),
-    colors:Object.fromEntries(part(ent(b.colors),ent(l.colors),ent(r.colors),e=>e[0]))});
+    colors:Object.fromEntries(part(ent(b.colors),ent(l.colors),ent(r.colors),e=>e[0])),
+    hist:part(b.hist||[],l.hist||[],r.hist||[],h=>h.id)});
 }
 // Baza do łączenia. Gdy jej brak (np. pierwsza synchronizacja po aktualizacji): dla pozycji obecnych w obu wersjach
 // przyjmujemy wersję z chmury, a lokalne pozycje, których w chmurze nie ma, dokładamy.
 function baseFor(l,r){
   if(localStorage.getItem('planer_base')!=null)return load('planer_base');
-  const rt=new Set(r.tasks.map(t=>t.id)),rw=new Set(r.wait.map(w=>w.id));
+  const rt=new Set(r.tasks.map(t=>t.id)),rw=new Set(r.wait.map(w=>w.id)),rh=new Set(r.hist.map(h=>h.id));
   return{tasks:l.tasks.filter(t=>rt.has(t.id)),wait:l.wait.filter(w=>rw.has(w.id)),
-    colors:Object.fromEntries(Object.entries(l.colors).filter(([k])=>Object.hasOwn(r.colors,k)))};
+    colors:Object.fromEntries(Object.entries(l.colors).filter(([k])=>Object.hasOwn(r.colors,k))),hist:l.hist.filter(h=>rh.has(h.id))};
 }
 async function push(){
   clearTimeout(pushT);if(pushing){pushT=setTimeout(push,800);return}
@@ -434,27 +442,53 @@ async function replanAll(){
       t.steps=t.steps.map(s=>{const k=open.indexOf(s);return k<0||s.done?s:{...s,date:dates[k]}});
     }
   }finally{lockOff();rBtn.disabled=false;rBtn.textContent='↻ Przeplanuj wszystko'}
+  const hid=addHist('replan','Przeplanuj wszystko',before);
   save();render();
   const why=[fb&&`${fb} zad. prostszym algorytmem – AI nie odpowiada`,big&&`${big} zad. ma ponad 40 kroków, więc ułożono je prostszym algorytmem`,
     td&&`${td} zad. z terminem dziś – kroki przeniesiono na dziś`,over&&`${over} zad. po terminie pominięto – zobacz „Po terminie”`].filter(Boolean);
-  setUndo(before);
-  toast(`Przeplanowano${ai?' z AI':''}${why.length?` (${why.join('; ')})`:''}.`,'↶ Cofnij',()=>undoReplan(false),15000);
+  toast(`Przeplanowano${ai?' z AI':''}${why.length?` (${why.join('; ')})`:''}.`,'↶ Cofnij',()=>undoAct(before,{dates:1},hid,'Przywrócono poprzedni plan.'),15000);
 }
-// Ostatnie przeplanowanie da się cofnąć także później: przycisk pod „Przeplanuj wszystko” (na tym urządzeniu, przez 7 dni).
-// Cofamy tylko daty kroków przeplanowanych zadań; nazwy, odhaczenia i inne zmiany zostają.
-const UNDO='planer_undo',UNDO_DAYS=7;
-function getUndo(){try{const u=JSON.parse(localStorage.getItem(UNDO));if(u&&Array.isArray(u.before)&&Date.now()-u.at<UNDO_DAYS*864e5)return u}catch(e){}return null}
-function setUndo(before){try{if(before)localStorage.setItem(UNDO,JSON.stringify({at:Date.now(),before:[...before]}));else localStorage.removeItem(UNDO)}catch(e){}renderUndo()}
-function renderUndo(){
-  const u=getUndo();uBtn.hidden=!u;if(!u)return;
-  const d=new Date(u.at),day=iso(d),hm=`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
-  uBtn.textContent=`↶ Cofnij przeplanowanie (${day===today()?'dziś':dm(day)} ${hm})`;
+// ===== Historia przeplanowań (w chmurze, wspólna dla urządzeń; 10 ostatnich) =====
+// Każde „Przeplanuj wszystko”, „Nowy termin” i „Od dziś” zapisuje plan sprzed zmiany: daty kroków (i termin).
+// Przywrócenie cofa tylko daty (i termin, gdy akcja go zmieniła) – odhaczenia, nazwy i nowe zadania zostają.
+const HIST_BYTES=200000; // historia nie może zająć za dużo z limitu danych w chmurze (1 MB)
+function addHist(kind,label,before,dl){
+  let id=Date.now();while(S.hist.some(h=>h.id===id))id++;
+  const tasks=[...before].map(([tid,b])=>({id:tid,deadline:b.deadline,steps:JSON.parse(b.steps).map(s=>({text:s.text,date:s.date}))}));
+  S.hist=[{id,at:Date.now(),kind,dl:!!dl,label:label.slice(0,200),tasks},...S.hist].slice(0,HIST_MAX);
+  while(S.hist.length>1&&JSON.stringify(S.hist).length>HIST_BYTES)S.hist.pop();
+  histOpen&&renderHist();return id;
 }
-function undoReplan(ask){
-  const u=getUndo();if(!u){renderUndo();return toast('Nie ma czego cofnąć.')}
-  if(ask&&!confirm('Przywrócić daty kroków sprzed ostatniego przeplanowania? Odhaczenia i inne zmiany zostaną.'))return;
-  if(undoSnap(new Map(u.before),{dates:1})){setUndo(null);toast('Przywrócono poprzedni plan.')}
-  else if(!locked())setUndo(null); // przeplanowanych zadań już nie ma
+// „Cofnij” z dymku: cofa akcję i usuwa jej wpis z historii (nie ma już czego przywracać)
+function undoAct(before,what,hid,msg){
+  if(locked())return toast(BUSY_MSG);
+  S.hist=S.hist.filter(h=>h.id!==hid);
+  if(undoSnap(before,what))toast(msg);else{save();render()}
+}
+const when=at=>{const d=new Date(at),day=iso(d);return`${day===today()?'dziś':day===addD(today(),-1)?'wczoraj':dm(day)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`};
+let histOpen=false;
+function toggleHist(){histOpen=!histOpen;renderHist()}
+function renderHist(){
+  const n=S.hist.length;hBtn.hidden=!n;if(!n)histOpen=false;
+  hBtn.textContent=`🕘 Historia przeplanowań (${n}) ${histOpen?'▴':'▾'}`;hBtn.setAttribute('aria-expanded',histOpen);
+  histList.hidden=!histOpen;if(!histOpen)return;
+  histList.innerHTML=`<div class="hint" style="margin-top:0">Przywrócenie ustawia daty kroków (i termin) sprzed danej zmiany. Odhaczenia zostają, a obecny plan trafia do historii.</div>`
+    +S.hist.map(h=>`<div class="bkrow"><span>${when(h.at)} · przed: ${esc(h.label)} <small>(${pl(h.tasks.length,'zadanie','zadania','zadań')})</small></span><button class="btn2" onclick="restoreHist(${h.id})">Przywróć</button></div>`).join('');
+}
+function restoreHist(id){
+  if(locked())return toast(BUSY_MSG);
+  const h=S.hist.find(x=>x.id===id);if(!h)return renderHist();
+  const ts=h.tasks.map(x=>S.tasks.find(t=>t.id===x.id)).filter(Boolean);
+  if(!ts.length)return toast('Zadań z tego zapisu już nie ma.');
+  if(!confirm(`Przywrócić plan sprzed „${h.label}” (${when(h.at)})?\nOdhaczenia zostaną, a obecny plan trafi do historii.`))return;
+  const now=snap(ts);
+  ts.forEach(t=>{const x=h.tasks.find(y=>y.id===t.id),used=new Set();
+    if(h.dl&&x.deadline)t.deadline=x.deadline;
+    t.steps=t.steps.map(c=>{const k=x.steps.findIndex((o,i)=>!used.has(i)&&o.text===c.text);if(k<0)return c;used.add(k);return{...c,date:x.steps[k].date||c.date}});
+  });
+  addHist('restore',`Przywrócenie planu z ${when(h.at)}`,now,h.dl);
+  save();render();
+  toast(`Przywrócono plan sprzed „${h.label}” (${when(h.at)}).`);
 }
 // Kalendarz w bieżącym tygodniu, przewinięty do sekcji „Po terminie” (albo do jednego zadania w niej)
 function showOver(msg,id){
@@ -486,9 +520,10 @@ async function newDeadline(id){
   t.deadline=dl;
   // krok odhaczony w trakcie planowania zostaje zrobiony i nie dostaje nowej daty
   t.steps=t.steps.map(s=>{const k=open.indexOf(s);return k<0||s.done?s:{...s,date:r.dates[k]}});
+  const hid=addHist('deadline',`Nowy termin: ${t.title||t.subject}`,before,true);
   save();render();
   const how={ai:' – kroki rozplanowano z AI',fb:' – AI nie odpowiada, kroki ułożono prostszym algorytmem',big:' – ponad 40 kroków, ułożono je prostszym algorytmem',none:''}[r.how];
-  toast(`Nowy termin: ${dm(dl)}${how}.`,'↶ Cofnij',()=>{if(undoSnap(before,{dates:1,deadline:dl}))toast('Przywrócono poprzedni termin i plan.')},15000);
+  toast(`Nowy termin: ${dm(dl)}${how}.`,'↶ Cofnij',()=>undoAct(before,{dates:1,deadline:dl},hid,'Przywrócono poprzedni termin i plan.'),15000);
 }
 // Od dziś: zaległe kroki zadania po terminie trafiają na najbliższe dni od dziś (max 2 kroki dziennie z tego zadania), termin bez zmian
 function fromToday(id){
@@ -499,8 +534,9 @@ function fromToday(id){
   t.steps.forEach(s=>{if(!s.done&&s.date>=t0)n[s.date]=(n[s.date]||0)+1});
   let d=t0;
   t.steps=t.steps.map(s=>{if(!late.includes(s))return s;while((n[d]||0)>=2)d=addD(d,1);n[d]=(n[d]||0)+1;return{...s,date:d}});
+  const hid=addHist('fromToday',`Od dziś: ${t.title||t.subject}`,before);
   save();render();
-  toast(`Przeniesiono ${pl(late.length,'krok','kroki','kroków')} ${d===t0?'na dziś':`– od dziś do ${dm(d)}`}.`,'↶ Cofnij',()=>{if(undoSnap(before,{dates:1}))toast('Przywrócono poprzednie daty.')},15000);
+  toast(`Przeniesiono ${pl(late.length,'krok','kroki','kroków')} ${d===t0?'na dziś':`– od dziś do ${dm(d)}`}.`,'↶ Cofnij',()=>undoAct(before,{dates:1},hid,'Przywrócono poprzednie daty.'),15000);
 }
 // Zrobione: całe zadanie po terminie oznaczamy jako zrobione
 function allDone(id){
@@ -570,7 +606,7 @@ function render(){
   }).join(''):'<div class="empty">Dodaj pierwsze zadanie powyżej.</div>';
   renderAll();
   fCol.innerHTML=COLORS.map((c,i)=>`<span style="background:${c[0]}" class="${i===selCol?'sel':''}" onclick="selCol=${i};render()"></span>`).join('');
-  renderUndo();
+  renderHist();
 }
 // ===== Szybki skok do miesiąca / dnia =====
 const MS=['Sty','Lut','Mar','Kwi','Maj','Cze','Lip','Sie','Wrz','Paź','Lis','Gru'];
@@ -858,6 +894,7 @@ document.addEventListener('pointerdown',e=>{if(!e.target.closest('.combo'))subs.
 fSub.addEventListener('change',()=>{if(Object.hasOwn(S.colors,fSub.value)){selCol=cIdx(fSub.value);render()}});
 
 S=load();
+try{localStorage.removeItem('planer_undo')}catch(e){} // po poprzedniej wersji (cofanie tylko na urządzeniu)
 fDl.min=addD(today(),1);
 render();
 setSync(meta.dirty?'Zapisywanie…':'Łączenie z chmurą…');pull();
