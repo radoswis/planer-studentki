@@ -41,7 +41,7 @@ textarea{min-height:70px;resize:vertical}
 @keyframes inR{from{transform:translateX(-60%);opacity:0}to{transform:none;opacity:1}}
 .inL{animation:inL .25s ease-out}.inR{animation:inR .25s ease-out}
 .day.over{background:rgba(127,127,127,.15);border-radius:8px}
-.edge{position:fixed;top:0;bottom:0;width:28px;z-index:19;background:rgba(127,127,127,.25);display:none}
+.edge{position:fixed;top:0;bottom:0;width:18px;z-index:19;background:rgba(127,127,127,.25);display:none}
 .blk.done{opacity:.45;text-decoration:line-through}
 .dead{font-size:13px;color:#993556;padding:4px 0}
 .nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px}
@@ -655,7 +655,7 @@ function setCalI(){document.querySelectorAll('.calI').forEach(e=>e.innerHTML=cal
 function shiftWeek(n){week+=n;render();days.style.transform='';days.classList.remove('inL','inR');void days.offsetWidth;days.classList.add(n>0?'inL':'inR')}
 // gest przesunięcia tygodnia
 let sw=null;
-days.addEventListener('touchstart',e=>{const p=e.touches[0];sw={x:p.clientX,y:p.clientY,h:null}},{passive:true});
+days.addEventListener('touchstart',e=>{if(e.target.closest('.blk')){sw=null;return}const p=e.touches[0];sw={x:p.clientX,y:p.clientY,h:null}},{passive:true});
 days.addEventListener('touchmove',e=>{
   if(!sw||drag)return;const p=e.touches[0],dx=p.clientX-sw.x,dy=p.clientY-sw.y;
   if(sw.h===null&&Math.abs(dx)+Math.abs(dy)>10)sw.h=Math.abs(dx)>Math.abs(dy);
@@ -683,9 +683,9 @@ function over(){const o=days.querySelector('.over');o&&o.classList.remove('over'
 function move(x,y){
   drag.x=x;drag.y=y;drag.g.style.left=(x-drag.dx)+'px';drag.g.style.top=(y-drag.dy)+'px';
   over();const d=document.elementFromPoint(x,y)?.closest('.day');d&&d.classList.add('over');
-  const side=x<40?-1:x>innerWidth-40?1:0;
-  if(side&&!drag.edgeT)drag.edgeT=setInterval(()=>{if(!drag)return;shiftWeek(side);move(drag.x,drag.y)},700);
-  if(!side&&drag.edgeT){clearInterval(drag.edgeT);drag.edgeT=null}
+  const side=x<18?-1:x>innerWidth-18?1:0;
+  if(side&&drag.side!==side){clearInterval(drag.edgeT);drag.side=side;drag.edgeT=setInterval(()=>{if(!drag)return;shiftWeek(side);move(drag.x,drag.y)},900)}
+  if(!side&&drag.edgeT){clearInterval(drag.edgeT);drag.edgeT=null;drag.side=0}
 }
 function onMove(e){
   if(!drag){const t=e.touches[0];if(press&&Math.hypot(t.clientX-press.x,t.clientY-press.y)<12){e.preventDefault();return}clearTimeout(pressT);press=null;return}
