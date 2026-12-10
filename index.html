@@ -61,7 +61,7 @@ textarea{min-height:70px;resize:vertical}
 .empty{color:#777;font-size:14px;padding:6px 0}
 .srow{display:flex;gap:6px;margin:5px 0}.srow input[type=text]{flex:1}.srow input[type=date]{width:130px}
 .combo{position:relative}.combo input{padding-right:42px}.cbtn{position:absolute;right:4px;top:4px;bottom:4px;width:36px;border:0;background:none;font-size:16px;color:#777}
-.dd{position:absolute;left:0;right:0;top:100%;margin-top:4px;background:#fff;border:1px solid #ddd9cf;border-radius:10px;max-height:240px;overflow-y:auto;z-index:10;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.dd{position:absolute;left:0;right:0;top:100%;margin-top:4px;background:#fff;border:1px solid #ddd9cf;border-radius:10px;max-height:240px;overflow-y:auto;overscroll-behavior:contain;z-index:10;box-shadow:0 6px 18px rgba(0,0,0,.12)}
 .dd div{padding:11px 12px;display:flex;align-items:center;gap:10px;border-top:1px solid #f0ede5}.dd div:first-child{border-top:0}.dd i{width:14px;height:14px;border-radius:50%;flex-shrink:0}
 .subj{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #e4e1d8}.subj i{width:26px;height:26px;border-radius:50%;cursor:pointer;flex-shrink:0}.subj span{flex:1;cursor:pointer}
 .kb{display:inline-block;font-size:11px;font-weight:600;line-height:1;padding:3px 6px;border-radius:6px;border:1px solid currentColor;opacity:.85;vertical-align:1px;white-space:nowrap}
@@ -889,7 +889,8 @@ function showSubs(all){
 function toggleSubs(){if(subs.hidden){showSubs(true);fSub.focus()}else subs.hidden=true}
 fSub.addEventListener('focus',()=>showSubs(true));
 fSub.addEventListener('input',()=>showSubs(false));
-subs.addEventListener('pointerdown',e=>{const d=e.target.closest('[data-s]');if(!d)return;e.preventDefault();fSub.value=d.dataset.s;selCol=cIdx(fSub.value);subs.hidden=true;render()});
+subs.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')e.preventDefault()});
+subs.addEventListener('click',e=>{const d=e.target.closest('[data-s]');if(!d)return;fSub.value=d.dataset.s;selCol=cIdx(fSub.value);subs.hidden=true;fSub.blur();render()});
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.combo'))subs.hidden=true});
 fSub.addEventListener('change',()=>{if(Object.hasOwn(S.colors,fSub.value)){selCol=cIdx(fSub.value);render()}});
 
