@@ -37,6 +37,8 @@ textarea{min-height:70px;resize:vertical}
 .blk{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .ghost{position:fixed;z-index:20;pointer-events:none;opacity:.9;box-shadow:0 6px 18px rgba(0,0,0,.35);transform:scale(1.04)}
 #days{touch-action:pan-y}
+.blk.sel{outline:3px solid #378add;outline-offset:1px;touch-action:none}
+.mvA{float:right;display:flex;gap:6px;margin:-4px -4px 0 8px}.mvA button{width:40px;height:34px;border:0;border-radius:8px;background:rgba(255,255,255,.9);color:#2c2c2a;font-size:16px;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 @keyframes inL{from{transform:translateX(60%);opacity:0}to{transform:none;opacity:1}}
 @keyframes inR{from{transform:translateX(-60%);opacity:0}to{transform:none;opacity:1}}
 .inL{animation:inL .25s ease-out}.inR{animation:inR .25s ease-out}
@@ -98,7 +100,7 @@ textarea{min-height:70px;resize:vertical}
   <button class="btn" id="rBtn" onclick="replanAll()">↻ Przeplanuj wszystko</button>
   <button class="btn2" id="hBtn" hidden style="width:100%;min-height:44px;margin-top:8px" aria-controls="histList" aria-expanded="false" onclick="toggleHist()"></button>
   <div id="histList" hidden></div>
-  <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony.</div>
+  <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony. Przytrzymaj, aby przesunąć (strzałki ▲▼ albo przeciągnij), stuknij obok, aby skończyć.</div>
 </section>
 <section id="list" hidden>
   <h1 id="fHead">Nowe zadanie</h1>
@@ -232,7 +234,7 @@ async function push(){
     if(r.status===409){
       // inne urządzenie zapisało coś w międzyczasie – łączymy (chyba że trwa przeciąganie/planowanie, wtedy później)
       const j=await r.json(),remote=norm(j.data);
-      if(locked()||drag){pushT=setTimeout(push,3000);return}
+      if(locked()||drag||sel){pushT=setTimeout(push,3000);return}
       const noBase=localStorage.getItem('planer_base')==null,mine=S;
       S=merge3(baseFor(S,remote),S,remote);
       // bez bazy wygrywa wersja z chmury – ale kroki odhaczone na tym urządzeniu zostają odhaczone
@@ -256,7 +258,7 @@ async function pull(){
     const r=await fetch('/api/data',{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();
     if(!j.data){if(S.tasks.length||S.wait.length||Object.keys(S.colors).length)return save();setSync('☁ Połączono z chmurą');return}
     // tylko nowsza wersja z chmury, nigdy w trakcie przeciągania/planowania (otwarte formularze same sprawdzają, czy pozycja jeszcze istnieje)
-    if(j.rev>meta.rev&&(drag||locked())){pendingPull=true;setSync('Jest nowsza wersja w chmurze – wczytam ją za chwilę');return}
+    if(j.rev>meta.rev&&(drag||sel||locked())){pendingPull=true;setSync('Jest nowsza wersja w chmurze – wczytam ją za chwilę');return}
     if(j.rev>meta.rev&&!meta.dirty){S=norm(j.data);meta.rev=j.rev;setBase(S);keepLocal();render()}
     else if(j.rev===meta.rev&&!meta.dirty)setBase(norm(j.data));
     setSync('☁ Zapisano w chmurze');
@@ -573,7 +575,7 @@ function render(){
     :`${+m.slice(8)}.${m.slice(5,7)} – ${+e.slice(8)}.${e.slice(5,7)}${ey!==Y?' '+ey:''}`;
   if(!jump.hidden&&!jump.contains(document.activeElement))renderJump();
   legend.innerHTML=[...new Set(S.tasks.map(t=>t.subject))].map(s=>`<span style="color:${col(s)[1]}">● ${subjHTML(s)}</span>`).join('');
-  const blk=(t,s,k)=>{const[bg,fg]=col(t.subject);return`<div class="blk${s.done?' done':''}" style="background:${bg};color:${fg}" data-t="${t.id}" data-k="${k}" onclick="toggle(${t.id},${k})">${s.done?'✓ ':''}${esc(s.text)} <small>· ${subjHTML(t.subject)}</small></div>`};
+  const blk=(t,s,k)=>{const[bg,fg]=col(t.subject);return`<div class="blk${s.done?' done':''}${isSel(t.id,k)?' sel':''}" style="background:${bg};color:${fg}" data-t="${t.id}" data-k="${k}" onclick="toggle(${t.id},${k})">${s.done?'✓ ':''}${esc(s.text)} <small>· ${subjHTML(t.subject)}</small>${isSel(t.id,k)?MVA:''}</div>`};
   const ov=overdue(t0),ovFocus=document.activeElement?.id==='ovIn';
   // zadanie przestało być po terminie (np. zmiana na innym urządzeniu) – zamykamy wybór nowego terminu
   if(ovEdit&&!ovEdit.busy&&!ov.some(t=>t.id===ovEdit.id))ovEdit=null;
@@ -581,7 +583,7 @@ function render(){
   if(week===0){
     // zaległe kroki zadań, które mają jeszcze termin (dziś lub później) – te obejmuje „Przeplanuj wszystko”
     const late=[];S.tasks.forEach(t=>{if(t.deadline>=t0)t.steps.forEach((s,k)=>{if(!s.done&&s.date<t0)late.push(blk(t,s,k))})});
-    if(late.length)h+=`<div class="late"><b>⚠ Zaległe (${late.length}) – stuknij, gdy zrobione, przytrzymaj i przeciągnij na dzień albo użyj „Przeplanuj wszystko”</b>${late.join('')}</div>`;
+    if(late.length)h+=`<div class="late"><b>⚠ Zaległe (${late.length}) – stuknij, gdy zrobione, przytrzymaj, żeby przesunąć, albo użyj „Przeplanuj wszystko”</b>${late.join('')}</div>`;
     if(ov.length)h+=`<div class="late" id="overSec"><b>⏰ Po terminie (${ov.length}) – tych kroków nie da się już zrobić przed terminem. Ustaw nowy termin, przenieś kroki od dziś albo oznacz zadanie jako zrobione.</b>${ov.map(t=>ovHTML(t,t0,blk)).join('')}</div>`;
   }
   for(let i=0;i<7;i++){
@@ -665,20 +667,48 @@ document.addEventListener('touchend',()=>{
   if(!sw)return;const dx=sw.dx||0,h=sw.h;sw=null;days.style.opacity='';
   if(h&&!dragged&&Math.abs(dx)>60)shiftWeek(dx<0?1:-1);else{days.style.transition='transform .2s';days.style.transform='';setTimeout(()=>days.style.transition='',200)}
 });
-// przeciąganie kroków: przytrzymaj ~0,3 s, przesuń na inny dzień; przy krawędzi ekranu zmienia tydzień
-let drag=null,dragged=false,pressT=null,press=null;
+// przesuwanie kroków (jak w Przypomnieniach Samsunga): przytrzymaj ~0,4 s → krok się zaznacza i pojawiają się strzałki
+// ▲▼ (dzień wcześniej/później). Można puścić – zaznaczenie zostaje. Zaznaczony krok da się też od razu przeciągnąć
+// na inny dzień (przy krawędzi ekranu zmienia się tydzień). Stuknięcie gdzie indziej kończy przesuwanie.
+let drag=null,dragged=false,pressT=null,press=null,sel=null;
+const isSel=(id,k)=>!!sel&&sel.id===id&&sel.k===k;
+const MVA='<span class="mvA"><button type="button" data-mv="-1" aria-label="Dzień wcześniej">▲</button><button type="button" data-mv="1" aria-label="Dzień później">▼</button></span>';
+function selSet(id,k){
+  sel={id,k};
+  document.querySelectorAll('.blk.sel').forEach(x=>{x.classList.remove('sel');x.querySelector('.mvA')?.remove()});
+  document.querySelectorAll(`.blk[data-t="${id}"][data-k="${k}"]`).forEach(x=>{x.classList.add('sel');x.insertAdjacentHTML('beforeend',MVA)});
+}
+function selEnd(){if(!sel)return;sel=null;render();if(pendingPull&&!locked()){pendingPull=false;pull()}}
+function selMove(n){
+  const t=S.tasks.find(t=>t.id===sel.id),s=t&&t.steps[sel.k];if(!s){selEnd();return}
+  s.date=addD(s.date||today(),n);save();
+  const m=monday(week);
+  if(s.date<m&&week!==0)shiftWeek(-1);else if(s.date>addD(m,6))shiftWeek(1);else render();
+}
+// w trybie przesuwania stuknięcie: strzałka = przesuń, zaznaczony krok = nic, cokolwiek innego = koniec (bez innej akcji)
+document.addEventListener('click',e=>{
+  if(!sel)return;e.stopPropagation();e.preventDefault();
+  const mv=e.target.closest('[data-mv]');if(mv){selMove(+mv.dataset.mv);return}
+  if(!e.target.closest('.blk.sel'))selEnd();
+},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sel)selEnd()});
 const eL=document.createElement('div'),eR=document.createElement('div');eL.className=eR.className='edge';eL.style.left=0;eR.style.right=0;document.body.append(eL,eR);
-days.addEventListener('contextmenu',e=>{if(e.target.closest('.blk'))e.preventDefault()});
+// komputer: prawy przycisk myszy zaznacza krok (na telefonie przytrzymanie obsługuje touchstart)
+days.addEventListener('contextmenu',e=>{const b=e.target.closest('.blk');if(!b)return;e.preventDefault();if(!press)selSet(+b.dataset.t,+b.dataset.k)});
 days.addEventListener('touchstart',e=>{
-  const b=e.target.closest('.blk');if(!b)return;const p=e.touches[0];press={x:p.clientX,y:p.clientY};
+  const b=e.target.closest('.blk');if(!b||e.target.closest('.mvA'))return;
+  const p=e.touches[0],id=+b.dataset.t,k=+b.dataset.k;press={x:p.clientX,y:p.clientY,b,id,k,ready:isSel(id,k)};
   const tgt=e.target,mv=ev=>onMove(ev),en=()=>{tgt.removeEventListener('touchmove',mv);tgt.removeEventListener('touchend',en);tgt.removeEventListener('touchcancel',en);endDrag()};
   tgt.addEventListener('touchmove',mv,{passive:false});tgt.addEventListener('touchend',en);tgt.addEventListener('touchcancel',en);
-  pressT=setTimeout(()=>{
-    const r=b.getBoundingClientRect(),g=b.cloneNode(true);g.classList.add('ghost');g.style.width=r.width+'px';document.body.append(g);
-    drag={id:+b.dataset.t,k:+b.dataset.k,g,dx:p.clientX-r.left,dy:p.clientY-r.top,edgeT:null};
-    eL.style.display=eR.style.display='block';navigator.vibrate&&navigator.vibrate(30);move(p.clientX,p.clientY);
-  },300);
+  clearTimeout(pressT);
+  if(!press.ready)pressT=setTimeout(()=>{if(!press)return;press.ready=true;selSet(id,k);navigator.vibrate&&navigator.vibrate(30)},400);
 },{passive:true});
+function startDrag(){
+  const b=press.b,r=b.getBoundingClientRect(),g=b.cloneNode(true);g.querySelector('.mvA')?.remove();g.classList.remove('sel');
+  g.classList.add('ghost');g.style.width=r.width+'px';document.body.append(g);
+  drag={id:press.id,k:press.k,g,dx:press.x-r.left,dy:press.y-r.top,edgeT:null};
+  eL.style.display=eR.style.display='block';
+}
 function over(){const o=days.querySelector('.over');o&&o.classList.remove('over')}
 function move(x,y){
   drag.x=x;drag.y=y;drag.g.style.left=(x-drag.dx)+'px';drag.g.style.top=(y-drag.dy)+'px';
@@ -688,16 +718,23 @@ function move(x,y){
   if(!side&&drag.edgeT){clearInterval(drag.edgeT);drag.edgeT=null;drag.side=0}
 }
 function onMove(e){
-  if(!drag){const t=e.touches[0];if(press&&Math.hypot(t.clientX-press.x,t.clientY-press.y)<12){e.preventDefault();return}clearTimeout(pressT);press=null;return}
-  e.preventDefault();move(e.touches[0].clientX,e.touches[0].clientY);
+  const t=e.touches[0];
+  if(!drag){
+    if(!press)return;
+    const far=Math.hypot(t.clientX-press.x,t.clientY-press.y)>=10;
+    if(!far){e.preventDefault();return} // drgnięcie palca – nie przewijaj
+    if(!press.ready){clearTimeout(pressT);press=null;return} // zwykłe przewijanie strony
+    startDrag();
+  }
+  e.preventDefault();move(t.clientX,t.clientY);
 }
 function endDrag(){
-  clearTimeout(pressT);if(!drag)return;
+  clearTimeout(pressT);press=null;if(!drag)return;
   clearInterval(drag.edgeT);drag.g.remove();eL.style.display=eR.style.display='none';
   const d=document.elementFromPoint(drag.x,drag.y)?.closest('.day');over();
   if(d){const t=S.tasks.find(t=>t.id===drag.id);if(t&&t.steps[drag.k]){t.steps[drag.k].date=d.dataset.d;save()}}
   drag=null;dragged=true;setTimeout(()=>dragged=false,400);render();
-  if(pendingPull&&!locked()){pendingPull=false;pull()}
+  if(pendingPull&&!locked()&&!sel){pendingPull=false;pull()}
 }
 
 // ===== Zakładka „Wszystko” + poczekalnia =====
