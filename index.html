@@ -37,8 +37,8 @@ textarea{min-height:70px;resize:vertical}
 .blk{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .ghost{position:fixed;z-index:20;pointer-events:none;opacity:.9;box-shadow:0 6px 18px rgba(0,0,0,.35);transform:scale(1.04)}
 #days{touch-action:pan-y}
-.blk.sel{outline:3px solid #378add;outline-offset:1px;touch-action:none}
-.mvA{float:right;display:flex;flex-direction:column;align-items:center;margin:-6px -2px -6px 8px;font-size:13px;line-height:1.05;opacity:.8;pointer-events:none}
+.blk.sel{outline:2px solid #378add;outline-offset:1px;touch-action:none;transform:scale(1.03);box-shadow:0 6px 16px rgba(0,0,0,.25);position:relative;z-index:2;transition:transform .15s,box-shadow .15s}
+.mvA{float:right;margin:-5px -2px -5px 8px;opacity:.85;pointer-events:none;line-height:0}
 @keyframes inL{from{transform:translateX(60%);opacity:0}to{transform:none;opacity:1}}
 @keyframes inR{from{transform:translateX(-60%);opacity:0}to{transform:none;opacity:1}}
 .inL{animation:inL .25s ease-out}.inR{animation:inR .25s ease-out}
@@ -100,7 +100,7 @@ textarea{min-height:70px;resize:vertical}
   <button class="btn" id="rBtn" onclick="replanAll()">↻ Przeplanuj wszystko</button>
   <button class="btn2" id="hBtn" hidden style="width:100%;min-height:44px;margin-top:8px" aria-controls="histList" aria-expanded="false" onclick="toggleHist()"></button>
   <div id="histList" hidden></div>
-  <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony. Przytrzymaj, aby przesunąć – potem przeciągnij na inny dzień (przy krawędzi ekranu zmienia się tydzień), stuknij obok, aby skończyć.</div>
+  <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony. Przytrzymaj, aby podnieść krok – potem przeciągaj: w górę/dół zmienia dzień, w lewo/prawo tydzień. Stuknij obok, aby skończyć.</div>
 </section>
 <section id="list" hidden>
   <h1 id="fHead">Nowe zadanie</h1>
@@ -672,7 +672,7 @@ document.addEventListener('touchend',()=>{
 // na inny dzień (przy krawędzi ekranu zmienia się tydzień). Stuknięcie gdzie indziej kończy przesuwanie.
 let drag=null,dragged=false,pressT=null,press=null,sel=null;
 const isSel=(id,k)=>!!sel&&sel.id===id&&sel.k===k;
-const MVA='<span class="mvA" aria-label="tryb przesuwania – przeciągnij na inny dzień">︿<br>﹀</span>';
+const MVA='<span class="mvA" aria-label="podniesione – przeciągnij: góra/dół dzień, lewo/prawo tydzień"><svg width="18" height="28" viewBox="0 0 18 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l6-6 6 6M3 19l6 6 6-6"/></svg></span>';
 function selSet(id,k){
   sel={id,k};
   document.querySelectorAll('.blk.sel').forEach(x=>{x.classList.remove('sel');x.querySelector('.mvA')?.remove()});
@@ -699,12 +699,14 @@ days.addEventListener('touchstart',e=>{
 function startDrag(){
   const b=press.b,r=b.getBoundingClientRect(),g=b.cloneNode(true);g.querySelector('.mvA')?.remove();g.classList.remove('sel');
   g.classList.add('ghost');g.style.width=r.width+'px';document.body.append(g);
-  drag={id:press.id,k:press.k,g,dx:press.x-r.left,dy:press.y-r.top,edgeT:null};
+  drag={id:press.id,k:press.k,g,dx:press.x-r.left,dy:press.y-r.top,edgeT:null,ax:press.x};
   eL.style.display=eR.style.display='block';
 }
 function over(){const o=days.querySelector('.over');o&&o.classList.remove('over')}
 function move(x,y){
   drag.x=x;drag.y=y;drag.g.style.left=(x-drag.dx)+'px';drag.g.style.top=(y-drag.dy)+'px';
+  // lewo/prawo: każde ~90 px w poziomie zmienia tydzień (w prawo – następny)
+  if(Math.abs(x-drag.ax)>90){shiftWeek(x>drag.ax?1:-1);drag.ax=x;navigator.vibrate&&navigator.vibrate(15)}
   over();const d=document.elementFromPoint(x,y)?.closest('.day');d&&d.classList.add('over');
   const side=x<18?-1:x>innerWidth-18?1:0;
   if(side&&drag.side!==side){clearInterval(drag.edgeT);drag.side=side;drag.edgeT=setInterval(()=>{if(!drag)return;shiftWeek(side);move(drag.x,drag.y)},900)}
