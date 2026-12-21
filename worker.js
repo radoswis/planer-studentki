@@ -179,7 +179,7 @@ Zasady domyślne (gdy studentka nie prosi inaczej):
 - nazwy kroków po polsku, max 60 znaków, bez dat w nazwie,
 ${redate ? '' : `- ŁĄCZNIE najwyżej ${maxSteps} kroków (przy dużym materiale łącz rzeczy w większe kroki).\n`}${long ? `- Termin jest daleko (${total} dni, ok. ${Math.round(total / 7)} tygodni): rozłóż kroki równomiernie na CAŁY ten okres – mniej więcej co tydzień, aż do terminu, z powtórkami po drodze i na końcu. Nie zostawiaj miesięcy bez pracy, chyba że studentka prosi inaczej.\n` : ''}${redate ? `Kroki są JUŻ ustalone (${given.length}) – przypisz każdemu dzień, w tej samej kolejności (kolejne kroki nie mogą mieć wcześniejszej daty niż poprzednie). Lista "dates" ma mieć DOKŁADNIE ${given.length} dat.\n` : ''}Używaj WYŁĄCZNIE dat z podanej listy dni (przy dalekim terminie lista jest przerzedzona – to normalne, rozłóż pracę na cały okres).
 W polu "own_schedule" wpisz true, jeśli studentka sama określiła, KIEDY ma pracować w czasie (np. "zacznij w marcu", "skończ materiał do kwietnia", "w lutym przerwa"), inaczej false.
-W polu "avoid" wypisz dni tygodnia, których studentka prosi unikać (np. "nie w weekendy" → ["sobota","niedziela"], "w środy pracuję" → ["środa"]); pusta lista, jeśli nie ma takich próśb.
+W polu "avoid" wypisz dni tygodnia, których studentka prosi unikać (np. "nie w weekendy" → ["sobota","niedziela"], "w środy pracuję" → ["środa"], "uczę się tylko w weekendy" → ["poniedziałek","wtorek","środa","czwartek","piątek"]); pusta lista, jeśli nie ma takich próśb.
 Odpowiedz WYŁĄCZNIE poprawnym JSON, bez komentarzy: ${redate ? '{"own_schedule":false,"avoid":["..."],"dates":["RRRR-MM-DD", ...]}' : '{"own_schedule":false,"avoid":["..."],"steps":[{"text":"...","date":"RRRR-MM-DD"}]}'}`;
     const prompt = `${title ? `Zadanie: ${title}\n` : ''}Przedmiot: ${subject}
 Termin (deadline): ${deadline} ${WD[new Date(deadline + 'T12:00:00Z').getUTCDay()]}
@@ -268,19 +268,53 @@ function fixDays(steps, today, last, avoid, busy) {
   });
 }
 
-// Odpowiedź AI: kroki, daty (tryb przeplanowania) i dni tygodnia do unikania
-// nazwa dnia (dowolna forma: "soboty", "sroda", "pt", "weekend") -> numery dni tygodnia
+// nazwa dnia z odpowiedzi AI (dowolna forma: "soboty", "sroda", "pt", "weekend") -> numery dni tygodnia
 const plain = t => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+// Dni tygodnia z opisu studentki (0 = niedziela), też skróty, zakresy "pon-pt" i grupy. (Te same funkcje są w worker.js i index.html)
+const DAY_W = ['niedziel\\w*|niedz|ndz|nd', 'poniedzial\\w*|pon|pn', 'wtor(?:ek|k\\w*)|wt', 'srod(?:a|y|e|zie|ami|ach)|sr', 'czwart(?:ek|k\\w*)|czw', 'piat(?:ek|k\\w*)|pt', 'sobot\\w*|sob|sb'];
+const DAY_RE = DAY_W.map(w => new RegExp(`^(?:${w})$`)), DAY_ANY = DAY_W.join('|');
+const dayNo = w => DAY_RE.findIndex(re => re.test(w));
+const WORKWEEK = /\b(?:dni|dzien) (?:robocz|powszedn)\w*|\bw tygodniu\b/;
+function daysIn(t) {
+  const out = new Set();
+  for (const m of t.matchAll(new RegExp(`\\b(${DAY_ANY})\\b`, 'g'))) out.add(dayNo(m[1]));
+  for (const m of t.matchAll(new RegExp(`\\b(${DAY_ANY})\\b\\.?\\s*(?:-|–|—|\\bdo\\b)\\s*(${DAY_ANY})\\b`, 'g')))
+    for (let i = dayNo(m[1]), end = dayNo(m[2]); i !== end; i = (i + 1) % 7) out.add(i);
+  if (/\bweekend/.test(t)) out.add(6).add(0);
+  if (WORKWEEK.test(t.replace(/\b(?:raz|razy|dni|h|godz\w*) w tygodniu/g, ''))) [1, 2, 3, 4, 5].forEach(i => out.add(i));
+  return out;
+}
+// said = dni wymienione w opisie, no = dni, których studentka prosi unikać, only = napisała "tylko w …"
+function descDays(desc) {
+  const NEG = /\bnie\b(?! pozniej)|\bbez\b|\bodpada|\bzajet|\bpracuj\w*\b(?! nad\b)|\bmam (?:prace|zajecia|dyzur|zmian)|\bw pracy\b/;
+  const text = plain(desc), said = daysIn(text), no = new Set();
+  let only = null, carry = '', wasOnly = false;
+  for (const part of text.split(/[.,;:!?\n()]+|\b(?:bo|ale|gdyz|poniewaz|natomiast|a)\b/)) {
+    const ds = daysIn(part);
+    // same nazwy dni ("w poniedziałki, środy i piątki pracuję") – należą do sąsiedniego fragmentu
+    const bare = ds.size && !part.replace(new RegExp(`\\b(?:${DAY_ANY}|weekend\\w*|we?|i|oraz|do|od)\\b`, 'g'), '').replace(/[\s–—-]/g, '');
+    if (bare) { if (wasOnly) ds.forEach(d => only.add(d)); else carry += ' ' + part; continue; }
+    const c = carry + ' ' + part, all = daysIn(c), m = c.match(/\b(?:tylko|wylacznie|jedynie)\b(.*)/s);
+    carry = ''; wasOnly = false;
+    if (!all.size || /\bnie tylko\b/.test(c)) continue;
+    if (m && daysIn(m[1]).size && !NEG.test(m[1]) && !/\bnie (?:\w+ ){1,2}(?:tylko|wylacznie|jedynie)\b/.test(c)) {
+      only = only || new Set(); daysIn(m[1]).forEach(d => only.add(d)); wasOnly = true;
+    } else if (NEG.test(c)) all.forEach(d => no.add(d));
+  }
+  if (only) for (let i = 0; i < 7; i++) if (!only.has(i)) no.add(i);
+  if (no.size >= 7) no.clear(); // nie da się unikać wszystkich dni
+  return { said, no, only: !!only };
+}
 const DAY_STEMS = [[0, /^(niedz|ndz|nd$)/], [1, /^(pon|pn$)/], [2, /^(wt)/], [3, /^(sr)/], [4, /^(czw|cz$)/], [5, /^(pi|pt$)/], [6, /^(sob|sb$)/]];
 const dayNums = name => { const w = plain(name).replace(/[^a-z]/g, ''); return /^weekend/.test(w) ? [6, 0] : DAY_STEMS.filter(([, re]) => re.test(w)).map(([i]) => i); };
-// czy opis studentki w ogóle wspomina dany dzień (chroni przed zmyśleniem przez AI)
-const DESC_STEMS = { 0: /niedziel|weekend/, 1: /poniedzial/, 2: /wtor|wtork/, 3: /srod|sroda/, 4: /czwart/, 5: /piat|piatk/, 6: /sobot|weekend/ };
+// Odpowiedź AI: kroki, daty (tryb przeplanowania) i dni tygodnia do unikania
 function parseAI(raw, desc = '') {
   let j = null;
   try { const m = raw.match(/\{[\s\S]*\}/); j = m && JSON.parse(m[0]); } catch {}
   const names = Array.isArray(j?.avoid) ? j.avoid : ((raw.match(/"avoid"\s*:\s*\[([^\]]*)\]/) || [])[1] || '').split(',');
-  const d = plain(desc);
-  const avoid = new Set(names.flatMap(dayNums).filter(i => DESC_STEMS[i].test(d)));
+  // "tylko w weekendy" – resztę dni wyznaczamy sami; w innych prośbach bierzemy od AI tylko dni, o których opis wspomina
+  const dd = descDays(desc);
+  const avoid = dd.only ? dd.no : new Set(names.flatMap(dayNums).filter(i => dd.said.has(i)));
   if (avoid.size >= 7) avoid.clear(); // nie da się unikać wszystkich dni
   const ownSchedule = j ? j.own_schedule === true : /"own_schedule"\s*:\s*true/.test(raw);
   const dates = Array.isArray(j?.dates) ? j.dates.filter(d => typeof d === 'string' && DATE.test(d))

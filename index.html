@@ -100,7 +100,7 @@ textarea{min-height:70px;resize:vertical}
   <button class="btn" id="rBtn" onclick="replanAll()">↻ Przeplanuj wszystko</button>
   <button class="btn2" id="hBtn" hidden style="width:100%;min-height:44px;margin-top:8px" aria-controls="histList" aria-expanded="false" onclick="toggleHist()"></button>
   <div id="histList" hidden></div>
-  <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony. Przytrzymaj, aby podnieść krok – potem przeciągaj: w górę/dół zmienia dzień, w lewo/prawo tydzień. Stuknij obok, aby skończyć.</div>
+  <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony. Przytrzymaj, aby podnieść krok – potem przeciągaj: w górę/dół zmienia dzień, w lewo/prawo tydzień, a przy brzegu ekranu lista sama się przewija. Stuknij obok, aby skończyć.</div>
 </section>
 <section id="list" hidden>
   <h1 id="fHead">Nowe zadanie</h1>
@@ -110,7 +110,7 @@ textarea{min-height:70px;resize:vertical}
   <label>Co dokładnie jest do zrobienia</label><textarea id="fDesc" maxlength="2000" placeholder="Pisz swobodnie, np.: przeczytać rozdz. 3–5, prezentacja na 10 min. W środy pracuję, w weekendy nie mam czasu."></textarea>
   <label>Deadline</label><input id="fDl" type="date">
   <label>Kolor przedmiotu</label><div class="colors" id="fCol"></div>
-  <div id="fSteps" hidden><label>Kroki (tekst i dzień)</label><div id="stepList"></div><button class="btn2" onclick="addStepRow()">+ krok</button></div>
+  <div id="fSteps" hidden><label>Kroki (tekst i dzień)</label><div id="stepList"></div><button class="btn2" onclick="addStepRow()">+ krok</button> <button class="btn2" id="fRedo" onclick="saveEdit(true)">✨ Ułóż kroki od nowa z AI</button></div>
   <button class="btn" id="fBtn" onclick="addTask()">+ Dodaj i rozplanuj</button>
   <button class="btn2" id="fCancel" style="width:100%;margin-top:8px" hidden onclick="cancelEdit()">Anuluj edycję</button>
   <h1 style="margin-top:22px">Zadania</h1>
@@ -143,12 +143,12 @@ textarea{min-height:70px;resize:vertical}
 const AI_URL = '/api/plan';
 const COLORS=[['#d9ede3','#0f5a44'],['#dce9f7','#0c447c'],['#f6dde6','#72243e'],['#f8e8cc','#633806'],['#e6e3f8','#3c3489'],['#f3e0d8','#712b13'],['#d6eef2','#0b5563'],['#e9f2d2','#3b5a0e'],['#fbe0d3','#8a2e0a'],['#f0dcf2','#6a1f72'],['#fff2c2','#6b5300'],['#e4e4e1','#3a3a37'],['#d9e2fb','#1f3a8a'],['#fbd9d9','#8a1c1c'],['#d5f2e0','#14532d'],['#f7e3f0','#831843']];
 const DAYS=['Nd','Pon','Wt','Śr','Czw','Pt','Sob'];
-let S, week=0, selCol=0;
+let S, week=0, selCol=0, colPicked=false; // colPicked = kolor wybrany ręcznie w formularzu zadania
 // Trwające planowanie z AI: synchronizacja nie podmienia wtedy danych. Licznik, bo operacji może być kilka naraz.
 let busy=0,pendingPull=false,epoch=0;
 const locked=()=>busy>0;
 function lockOn(){busy++}
-function lockOff(){busy=Math.max(0,busy-1);if(!busy&&pendingPull){pendingPull=false;pull()}}
+function lockOff(){busy=Math.max(0,busy-1);if(!busy&&pendingPull){pendingPull=false;setTimeout(pull,0)}}
 const BUSY_MSG='Poczekaj chwilę – trwa planowanie z AI.';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -186,12 +186,30 @@ function load(k=LS){try{return norm(JSON.parse(localStorage.getItem(k)))}catch(e
 const meta={get rev(){return+localStorage.getItem('planer_rev')||0},set rev(v){localStorage.setItem('planer_rev',v)},
   get dirty(){return localStorage.getItem('planer_dirty')==='1'},set dirty(v){localStorage.setItem('planer_dirty',v?'1':'0')}};
 let pushT=null,pushing=false,ver=0,pushFailed=false;
-function keepLocal(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}}
+function keepLocal(){try{const raw=JSON.stringify(S);localStorage.setItem(LS,raw);seen=raw}catch(e){}}
+// Dwie karty na jednym urządzeniu (np. ikona na pulpicie + Chrome) mają wspólną pamięć: dane, numer wersji i „bazę”.
+// seen = dane, które ta karta ostatnio zapisała lub wczytała; inne w pamięci = druga karta coś zmieniła.
+let seen=null;try{seen=localStorage.getItem(LS)}catch(e){}
+const foreign=()=>{const raw=localStorage.getItem(LS);return raw!==null&&raw!==seen};
+// Dołącza zmiany z drugiej karty do danych tej karty (podmienia S – nigdy w trakcie planowania)
+function absorb(){
+  if(!foreign())return false;
+  const raw=localStorage.getItem(LS),parse=s=>{try{return norm(JSON.parse(s))}catch(e){return norm()}};
+  S=merge3(parse(seen),S,parse(raw));seen=raw;ver++;return true;
+}
+addEventListener('storage',e=>{
+  if(e.key!==LS||!foreign())return;
+  if(locked()||drag||sel)pendingPull=true;else{absorb();render()}
+});
 // "baza" = ostatnia wersja uzgodniona z chmurą; potrzebna, by przy konflikcie wiedzieć, co zmieniło to urządzenie
 function setBase(d){try{localStorage.setItem('planer_base',JSON.stringify(d))}catch(e){}}
-function save(){keepLocal();ver++;meta.dirty=true;setSync('Zapisywanie…');clearTimeout(pushT);pushT=setTimeout(push,1200)}
+// w trakcie planowania zmian z drugiej karty nie dołączamy ani nie nadpisujemy – zrobi to zapis po planowaniu
+function save(){if(!locked())absorb();if(!foreign())keepLocal();ver++;meta.dirty=true;setSync('Zapisywanie…');clearTimeout(pushT);pushT=setTimeout(push,1200)}
 function setSync(m,err){sync.textContent=m;sync.classList.toggle('err',!!err)}
 // Łączenie trójstronne: dla każdej pozycji – jeśli to urządzenie ją zmieniło/usunęło/dodało, wygrywa wersja lokalna, w przeciwnym razie ta z chmury
+// klucz kroku: nazwa + który to raz (kroki o tej samej nazwie, np. kilka „Powtórek”)
+const stepKeys=ss=>{const n=new Map();return ss.map(s=>{const k=(n.get(s.text)||0)+1;n.set(s.text,k);return s.text+'\u0000'+k})};
+const stepMap=ss=>{const ks=stepKeys(ss);return new Map(ss.map((s,i)=>[ks[i],s]))};
 function merge3(b,l,r){
   const part=(bs,ls,rs,idf)=>{
     const B=new Map(bs.map(x=>[idf(x),JSON.stringify(x)])),L=new Map(ls.map(x=>[idf(x),x])),R=new Map(rs.map(x=>[idf(x),x]));
@@ -203,8 +221,9 @@ function merge3(b,l,r){
       // oba urządzenia zmieniły to samo zadanie: dla każdego kroku "zrobione" bierzemy z tej strony, która je zmieniła
       if(mine&&lx&&rx&&Array.isArray(lx.steps)&&JSON.stringify(rx)!==B.get(k)){
         const bx=B.has(k)?JSON.parse(B.get(k)):null;
-        x={...lx,steps:lx.steps.map(s=>{
-          const bs=bx?.steps.find(o=>o.text===s.text),rs=rx.steps.find(o=>o.text===s.text);
+        const bm=stepMap(bx?.steps||[]),rm=stepMap(rx.steps),ks=stepKeys(lx.steps);
+        x={...lx,steps:lx.steps.map((s,i)=>{
+          const bs=bm.get(ks[i]),rs=rm.get(ks[i]);
           return{...s,done:!bs||s.done!==bs.done||!rs?s.done:rs.done};
         })};
       }
@@ -227,6 +246,7 @@ function baseFor(l,r){
 }
 async function push(){
   clearTimeout(pushT);if(pushing){pushT=setTimeout(push,800);return}
+  if(foreign()){if(locked()||drag||sel){pushT=setTimeout(push,3000);return}absorb();keepLocal();render()}
   pushing=true;pushFailed=false;const v=ver,ep=epoch,sent=JSON.stringify(S);
   try{
     const r=await fetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:S,base:meta.rev})});
@@ -235,10 +255,11 @@ async function push(){
       // inne urządzenie zapisało coś w międzyczasie – łączymy (chyba że trwa przeciąganie/planowanie, wtedy później)
       const j=await r.json(),remote=norm(j.data);
       if(locked()||drag||sel){pushT=setTimeout(push,3000);return}
+      absorb();
       const noBase=localStorage.getItem('planer_base')==null,mine=S;
       S=merge3(baseFor(S,remote),S,remote);
       // bez bazy wygrywa wersja z chmury – ale kroki odhaczone na tym urządzeniu zostają odhaczone
-      if(noBase)S.tasks.forEach(t=>{const lt=mine.tasks.find(x=>x.id===t.id);if(lt)t.steps.forEach(s=>{if(lt.steps.some(o=>o.text===s.text&&o.done))s.done=true})});
+      if(noBase)S.tasks.forEach(t=>{const lt=mine.tasks.find(x=>x.id===t.id);if(lt){const lm=stepMap(lt.steps),ks=stepKeys(t.steps);t.steps.forEach((s,i)=>{if(lm.get(ks[i])?.done)s.done=true})}});
       meta.rev=j.rev;setBase(remote);keepLocal();render();
       pushT=setTimeout(push,100);return;
     }
@@ -248,14 +269,16 @@ async function push(){
       pushFailed=true;setSync(`⚠ Chmura nie przyjęła zapisu: ${j.error||r.status}. Dane są bezpieczne na tym urządzeniu.`,1);return;
     }
     if(!r.ok)throw 0;const j=await r.json();meta.rev=j.rev;setBase(JSON.parse(sent));
-    if(v===ver){meta.dirty=false;setSync('☁ Zapisano w chmurze')}else pushT=setTimeout(push,800);
+    if(v===ver&&!foreign()){meta.dirty=false;setSync('☁ Zapisano w chmurze')}else pushT=setTimeout(push,800);
   }catch(e){pushFailed=true;setSync('⚠ Brak połączenia – zapisano na tym urządzeniu, wyślę do chmury później',1);clearTimeout(pushT);pushT=setTimeout(push,30000)}
   finally{pushing=false}
 }
 async function pull(){
+  if(foreign()){if(locked()||drag||sel){pendingPull=true;return}absorb();render()}
   if(meta.dirty)return push();
   try{
     const r=await fetch('/api/data',{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();
+    if(foreign()){if(locked()||drag||sel){pendingPull=true;return}absorb();render()}
     if(!j.data){if(S.tasks.length||S.wait.length||Object.keys(S.colors).length)return save();setSync('☁ Połączono z chmurą');return}
     // tylko nowsza wersja z chmury, nigdy w trakcie przeciągania/planowania (otwarte formularze same sprawdzają, czy pozycja jeszcze istnieje)
     if(j.rev>meta.rev&&(drag||sel||locked())){pendingPull=true;setSync('Jest nowsza wersja w chmurze – wczytam ją za chwilę');return}
@@ -267,8 +290,10 @@ async function pull(){
 addEventListener('online',pull);
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible')return pull();
-  if(meta.dirty){const sent=JSON.stringify(S);fetch('/api/data',{method:'PUT',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({data:S,base:meta.rev})})
-    .then(r=>r.ok&&r.json()).then(j=>{if(j&&sent===JSON.stringify(S)){meta.rev=j.rev;meta.dirty=false;setBase(JSON.parse(sent))}}).catch(()=>{})}
+  if(foreign()){if(locked())return;absorb();keepLocal()}
+  // keepalive przyjmuje najwyżej 64 KB – większe dane wysyłamy zwykłym żądaniem
+  if(meta.dirty){const sent=JSON.stringify(S),body=JSON.stringify({data:S,base:meta.rev});fetch('/api/data',{method:'PUT',keepalive:new Blob([body]).size<60000,headers:{'Content-Type':'application/json'},body})
+    .then(r=>r.ok&&r.json()).then(j=>{if(j&&sent===JSON.stringify(S)&&!foreign()){meta.rev=j.rev;meta.dirty=false;setBase(JSON.parse(sent))}}).catch(()=>{})}
 });
 setInterval(()=>{if(document.visibilityState==='visible')pull()},60000);
 
@@ -284,24 +309,76 @@ const today=()=>iso(new Date());
 const diff=(a,b)=>Math.round((new Date(b+'T12:00')-new Date(a+'T12:00'))/864e5);
 function monday(off){const d=new Date();d.setHours(12);const w=(d.getDay()+6)%7;d.setDate(d.getDate()-w+off*7);return iso(d)}
 
-// Rozbija opis na kroki
+const plain = t => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+// Dni tygodnia z opisu studentki (0 = niedziela), też skróty, zakresy "pon-pt" i grupy. (Te same funkcje są w worker.js i index.html)
+const DAY_W = ['niedziel\\w*|niedz|ndz|nd', 'poniedzial\\w*|pon|pn', 'wtor(?:ek|k\\w*)|wt', 'srod(?:a|y|e|zie|ami|ach)|sr', 'czwart(?:ek|k\\w*)|czw', 'piat(?:ek|k\\w*)|pt', 'sobot\\w*|sob|sb'];
+const DAY_RE = DAY_W.map(w => new RegExp(`^(?:${w})$`)), DAY_ANY = DAY_W.join('|');
+const dayNo = w => DAY_RE.findIndex(re => re.test(w));
+const WORKWEEK = /\b(?:dni|dzien) (?:robocz|powszedn)\w*|\bw tygodniu\b/;
+function daysIn(t) {
+  const out = new Set();
+  for (const m of t.matchAll(new RegExp(`\\b(${DAY_ANY})\\b`, 'g'))) out.add(dayNo(m[1]));
+  for (const m of t.matchAll(new RegExp(`\\b(${DAY_ANY})\\b\\.?\\s*(?:-|–|—|\\bdo\\b)\\s*(${DAY_ANY})\\b`, 'g')))
+    for (let i = dayNo(m[1]), end = dayNo(m[2]); i !== end; i = (i + 1) % 7) out.add(i);
+  if (/\bweekend/.test(t)) out.add(6).add(0);
+  if (WORKWEEK.test(t.replace(/\b(?:raz|razy|dni|h|godz\w*) w tygodniu/g, ''))) [1, 2, 3, 4, 5].forEach(i => out.add(i));
+  return out;
+}
+// said = dni wymienione w opisie, no = dni, których studentka prosi unikać, only = napisała "tylko w …"
+function descDays(desc) {
+  const NEG = /\bnie\b(?! pozniej)|\bbez\b|\bodpada|\bzajet|\bpracuj\w*\b(?! nad\b)|\bmam (?:prace|zajecia|dyzur|zmian)|\bw pracy\b/;
+  const text = plain(desc), said = daysIn(text), no = new Set();
+  let only = null, carry = '', wasOnly = false;
+  for (const part of text.split(/[.,;:!?\n()]+|\b(?:bo|ale|gdyz|poniewaz|natomiast|a)\b/)) {
+    const ds = daysIn(part);
+    // same nazwy dni ("w poniedziałki, środy i piątki pracuję") – należą do sąsiedniego fragmentu
+    const bare = ds.size && !part.replace(new RegExp(`\\b(?:${DAY_ANY}|weekend\\w*|we?|i|oraz|do|od)\\b`, 'g'), '').replace(/[\s–—-]/g, '');
+    if (bare) { if (wasOnly) ds.forEach(d => only.add(d)); else carry += ' ' + part; continue; }
+    const c = carry + ' ' + part, all = daysIn(c), m = c.match(/\b(?:tylko|wylacznie|jedynie)\b(.*)/s);
+    carry = ''; wasOnly = false;
+    if (!all.size || /\bnie tylko\b/.test(c)) continue;
+    if (m && daysIn(m[1]).size && !NEG.test(m[1]) && !/\bnie (?:\w+ ){1,2}(?:tylko|wylacznie|jedynie)\b/.test(c)) {
+      only = only || new Set(); daysIn(m[1]).forEach(d => only.add(d)); wasOnly = true;
+    } else if (NEG.test(c)) all.forEach(d => no.add(d));
+  }
+  if (only) for (let i = 0; i < 7; i++) if (!only.has(i)) no.add(i);
+  if (no.size >= 7) no.clear(); // nie da się unikać wszystkich dni
+  return { said, no, only: !!only };
+}
+
+// Rozbija opis na kroki (gdy AI nie odpowiada). Prośby o plan ("w środy pracuję") nie są krokami.
+const WORK_RE=/czyta|rozdz|artyk|fragment|lektur|tekst|napis|pisa[cn]|esej|projekt|prezentac|slajd|egzamin|kolokw|zalicz|\btest|naucz|nauk|powtor|fiszk|notat|zrobi|przygot|przerobi|opracow|oblicz|cwicze|referat|zadani|rozwiaz|obejrz|oddac|\bprac[aey] (?:mag|lic|sem|zal|dom|rocz|pis)/;
+const REQ_RE=/nie (?:mam|moge|dam)|\bpracuj|mam (?:prace|czas|wolne)|w pracy|krotsz|dluzsz|\bsesj[ea]\b|zaczni|zaczyna|prosze|rozloz|rozplanuj/;
+function isReq(c){const l=plain(c),d=descDays(c);return(d.no.size&&!d.only)||((d.said.size||REQ_RE.test(l))&&!WORK_RE.test(l))}
+const NOUN='(rozdz|artyk|fragment|tekst|lektur)[a-z]*';
 function steps(desc){
-  const parts=desc.split(/,|;|\+|\n| i | oraz /i).map(s=>s.trim()).filter(Boolean);
+  const cap=p=>p.charAt(0).toUpperCase()+p.slice(1);
+  // kropka po skrócie nie kończy zdania ("rozdz. 3"), numery po przecinku i „i” zostają razem ("rozdz. 3, 4 i 5")
+  const parts=desc.replace(/((?:^|[\s(])(?:[Rr]ozdz|[Aa]rt|[Ss]tr|min|godz|np|nr|ok|prof|dr|pkt|ćw|wg|tj))\.\s*(?=[a-ząćęłńóśźż0-9])/g,'$1 ')
+    .split(/[.!?]+(?=\s|$)|,(?!\s*\d+\s*(?:$|[,.;–-]|i\s+\d))|;|\+|\n| (?:a|ale|bo) /).filter(c=>c&&c.trim()&&!isReq(c))
+    .flatMap(c=>c.split(/ i (?!\d)| i (?=\d+ (?:rozdz|artyk|fragm|tekst|lektur|stron|slajd|prezent|esej))| oraz /i)).map(s=>s.trim()).filter(Boolean);
   const out=[];
   for(const p of parts){
-    const n=parseInt((p.match(/\d+/)||[1])[0]);
-    const l=p.toLowerCase();
-    if(/fragment|rozdzia|artyku|tekst|lektur|czyta/.test(l)){
-      const what=/rozdzia/.test(l)?'rozdziału':/artyku/.test(l)?'artykułu':'fragmentu';
-      for(let i=1;i<=Math.min(n,10);i++)out.push({text:`Czytanie ${what} ${n>1?i:''}`.trim(),w:1});
+    const l=plain(p),noun=(l.match(new RegExp(NOUN))||[])[1],exam=/egzamin|kolokwium|\btest|zalicz/.test(l);
+    if(noun){
+      const what={rozdz:'rozdziału',artyk:'artykułu',fragment:'fragmentu',tekst:'tekstu',lektur:'lektury'}[noun];
+      // "rozdziały 3–5" / "rozdział 12" = numery; "3 rozdziały" = ile sztuk
+      const after=(l.match(new RegExp(NOUN+'[.\\s]*(\\d[\\d\\s,i–—-]*)'))||[])[2],count=+(l.match(new RegExp('(\\d+)\\s+(?:[a-z]+\\s+)?'+NOUN))||[])[1]||1;
+      let nums=[];
+      if(after)for(const m of after.matchAll(/(\d+)(?:\s*[–—-]\s*(\d+))?/g)){const a=+m[1],b=m[2]?+m[2]:a;for(let i=a;i<=b&&nums.length<200;i++)nums.push(i)}
+      else nums=Array.from({length:Math.min(count,200)},(_,i)=>i+1);
+      // najwyżej 10 kroków czytania – przy większej liczbie łączymy po kilka, nic nie przepada
+      const size=Math.ceil(nums.length/10);
+      if(!after&&count===1)out.push({text:`Czytanie ${what}`,w:1});
+      else for(let i=0;i<nums.length;i+=size){const g=nums.slice(i,i+size);out.push({text:`Czytanie ${what} ${g.length>1?g[0]+'–'+g[g.length-1]:g[0]}`,w:1})}
     }else if(/prezentac|slajd/.test(l)){
       out.push({text:'Prezentacja: konspekt i materiały',w:1},{text:'Prezentacja: slajdy',w:1});
-    }else if(/egzamin|kolokwium|test|zalicz/.test(l)){
-      out.push({text:'Nauka do egzaminu',w:1,last:1},{text:'Powtórka przed egzaminem',w:1,last:1});
-    }else if(/projekt|esej|prac/.test(l)){
-      out.push({text:p+' – plan',w:1},{text:p+' – pisanie',w:1},{text:p+' – poprawki',w:1});
-    }else out.push({text:p.charAt(0).toUpperCase()+p.slice(1),w:1});
+    }else if(!exam&&/projekt|esej|referat|\bprac[aey]\b/.test(l)){
+      out.push({text:cap(p)+' – plan',w:1},{text:cap(p)+' – pisanie',w:1},{text:cap(p)+' – poprawki',w:1});
+    }else if(!exam)out.push({text:cap(p),w:1});
+    if(exam)out.push({text:'Nauka do egzaminu',w:1,last:1},{text:'Powtórka przed egzaminem',w:1,last:1});
   }
+  if(!out.length)out.push({text:'Praca nad zadaniem',w:1});
   return out.sort((a,b)=>(a.last||0)-(b.last||0));
 }
 
@@ -309,16 +386,18 @@ function steps(desc){
 function loads(skipId){const m={};S.tasks.forEach(t=>{if(t.id===skipId)return;t.steps.forEach(s=>{if(!s.done)m[s.date]=(m[s.date]||0)+1})});return m}
 
 // Rozkłada kroki od dziś do dnia przed deadline'em, wybierając najmniej obciążone dni
-function schedule(list,deadline,skipId){
-  const start=today(),end=addD(deadline,-1);
-  const D=Math.max(1,diff(start,end)+1),L=loads(skipId);
+// i omijając dni, o które studentka prosi w opisie
+function schedule(list,deadline,skipId,desc=''){
+  const start=today(),end=addD(deadline,-1),no=descDays(desc).no;
+  const all=Array.from({length:Math.max(1,diff(start,end)+1)},(_,k)=>addD(start,k)),free=all.filter(d=>!no.has(new Date(d+'T12:00').getDay()));
+  const A=free.length?free:all,D=A.length,L=loads(skipId);
   let prev=0;
   return list.map((s,i)=>{
     const rem=list.length-i-1;
     const lo=s.last?Math.max(prev,D-1-rem):prev,hi=Math.max(lo,D-1-Math.floor(rem*D/list.length/1.5));
     let best=lo;
-    for(let k=lo;k<=Math.min(hi,D-1);k++){if((L[addD(start,k)]||0)<(L[addD(start,best)]||0))best=k}
-    const date=addD(start,diff(start,end)<0?0:best);
+    for(let k=lo;k<=Math.min(hi,D-1);k++){if((L[A[k]]||0)<(L[A[best]]||0))best=k}
+    const date=diff(start,end)<0?start:A[Math.min(best,D-1)];
     L[date]=(L[date]||0)+1;prev=best;
     return{text:s.text,date,done:false};
   });
@@ -337,56 +416,92 @@ async function aiPlan(t,given){
 let fellBack=false;
 async function plan(t){
   const a=await aiPlan(t);fellBack=!a;
-  return a||schedule(steps(t.desc),t.deadline,t.id);
+  return a||schedule(steps(t.desc),t.deadline,t.id,t.desc);
 }
-const FB_MSG='AI teraz nie odpowiada – plan ułożono prostszym algorytmem. Spróbuj później „Przeplanuj wszystko”.';
+const FB_MSG='AI teraz nie odpowiada – kroki ułożono prostszym algorytmem. Później otwórz zadanie (✎) i stuknij „Ułóż kroki od nowa z AI”.';
 
+const formState=()=>JSON.stringify([editId,fromWait,fTitle.value,fSub.value,fDesc.value,fDl.value,[...stepList.querySelectorAll('input')].map(i=>i.value)]);
 async function addTask(){
   if(editId)return saveEdit();
   if(locked())return alertMsg(BUSY_MSG);
   const title=fTitle.value.trim(),sub=fSub.value.trim(),desc=fDesc.value.trim(),dl=fDl.value;
   if(!sub||!desc||!dl)return alertMsg('Uzupełnij przynajmniej przedmiot, opis i deadline.');
   if(dl<=today())return alertMsg('Deadline musi być w przyszłości.');
-  const t={id:Date.now(),title:title||sub,subject:sub,desc,deadline:dl},col=selCol,wid=fromWait;
+  const t={id:Date.now(),title:title||sub,subject:sub,desc,deadline:dl},col=colPicked?selCol:null,wid=fromWait,f0=formState();
   // blokada: w trakcie planowania synchronizacja nie podmienia danych (inaczej kolor/zadanie mogłyby przepaść)
   lockOn();fBtn.textContent='Planuję z AI…';fBtn.disabled=true;
   try{t.steps=await plan(t)}finally{lockOff();fBtn.disabled=false;fBtn.textContent=editId?'💾 Zapisz zmiany':'+ Dodaj i rozplanuj'}
-  S.colors[sub]=col;
+  if(col!==null)S.colors[sub]=col;else if(!Object.hasOwn(S.colors,sub))S.colors[sub]=freeCol();
   if(wid){S.wait=S.wait.filter(w=>w.id!==wid);if(wEditId===wid)wReset()}
   S.tasks.push(t);save();
-  // w trakcie planowania mogła zostać otwarta edycja innej pozycji – wtedy jej nie ruszamy
-  const busyForm=editId||(fromWait&&fromWait!==wid);
-  if(!busyForm)cancelEdit();render();if(!busyForm)tab('cal');
-  if(fellBack)toast(FB_MSG,null,null,8000);
+  // formularz czyścimy tylko, gdy nikt go nie ruszył w trakcie planowania (inna edycja, wpisywane kolejne zadanie)
+  const same=formState()===f0;
+  if(same)cancelEdit();else if(wid&&fromWait===wid){fromWait=null;fHead.textContent='Nowe zadanie';fCancel.hidden=true}
+  render();if(same)tab('cal');
+  if(fellBack)toast(FB_MSG,null,null,8000);else if(!same)toast(`Dodano do kalendarza: ${t.title}`);
 }
 let editId=null;
-function stepRow(s={text:'',date:today()}){return`<div class="srow"><input type="text" value="${esc(s.text)}"><input type="date" value="${s.date}"><button class="x" onclick="this.parentNode.remove()">✕</button></div>`}
+// data-i = numer kroku w zadaniu (nowe wiersze go nie mają) – kroki o tej samej nazwie się nie mylą
+function stepRow(s={text:'',date:today()},i){return`<div class="srow"${i===undefined?'':` data-i="${i}"`}><input type="text" value="${esc(s.text)}"><input type="date" value="${s.date}"><button class="x" onclick="this.parentNode.remove()">✕</button></div>`}
 function addStepRow(){stepList.insertAdjacentHTML('beforeend',stepRow())}
+let editBase=null; // zadanie w chwili ostatniego odświeżenia formularza
+const planOf=t=>t.steps.map(s=>({text:s.text,date:s.date}));
 function edit(id){
-  const t=S.tasks.find(t=>t.id===id);if(!t)return;fromWait=null;editId=id;
-  fTitle.value=t.title;fSub.value=t.subject;fDesc.value=t.desc;fDl.value=t.deadline;fDl.min='';selCol=cIdx(t.subject);
-  stepList.innerHTML=t.steps.map(stepRow).join('');stepList._done=t.steps.map(s=>s.done);
+  const t=S.tasks.find(t=>t.id===id);if(!t)return;fromWait=null;editId=id;colPicked=false;
+  fTitle.value=t.title;fSub.value=t.subject;fDesc.value=t.desc;fDl.value=t.deadline;fDl.min='';
+  editBase={title:t.title,subject:t.subject,desc:t.desc,deadline:t.deadline,steps:planOf(t)};
+  stepList.innerHTML=t.steps.map(stepRow).join('');
   fHead.textContent='Edytuj zadanie';fBtn.textContent='💾 Zapisz zmiany';fSteps.hidden=fCancel.hidden=false;
   render();tab('list');scrollTo(0,0);
 }
-function cancelEdit(){editId=null;fromWait=null;fTitle.value='';fDesc.value='';fDl.value='';fDl.min=addD(today(),1);fHead.textContent='Nowe zadanie';fBtn.textContent='+ Dodaj i rozplanuj';fSteps.hidden=fCancel.hidden=true;stepList.innerHTML=''}
-async function saveEdit(){
+// Zadanie zmieniło się przy otwartej edycji (przesunięty krok, przeplanowanie, inne urządzenie):
+// pola, których studentka nie ruszyła, dostają aktualne wartości – zapis nie cofnie tamtych zmian
+function syncForm(){
+  const t=editId&&S.tasks.find(x=>x.id===editId);if(!t||!editBase)return;
+  for(const[inp,k]of[[fTitle,'title'],[fSub,'subject'],[fDesc,'desc'],[fDl,'deadline']])
+    if(t[k]!==editBase[k]){if(inp.value===editBase[k])inp.value=t[k];editBase[k]=t[k]}
+  const now=planOf(t),old=editBase.steps;if(JSON.stringify(now)===JSON.stringify(old))return;
+  const keys=stepKeys(old),pos=new Map(stepKeys(now).map((k,i)=>[k,i])),known=new Set(keys.map(k=>pos.get(k)));
+  for(const r of[...stepList.children]){
+    if(r.dataset.i===undefined)continue;
+    const o=old[r.dataset.i],j=pos.get(keys[r.dataset.i]),[a,b]=r.querySelectorAll('input');
+    if(j===undefined){if(a.value===o.text&&b.value===o.date)r.remove();else delete r.dataset.i;continue}
+    if(b.value===o.date)b.value=now[j].date;
+    r.dataset.i=j;
+  }
+  now.forEach((s,j)=>{if(!known.has(j))stepList.insertAdjacentHTML('beforeend',stepRow(s,j))});
+  editBase.steps=now;
+}
+function cancelEdit(){editId=null;editBase=null;fromWait=null;colPicked=false;fTitle.value='';fDesc.value='';fDl.value='';fDl.min=addD(today(),1);fHead.textContent='Nowe zadanie';fBtn.textContent='+ Dodaj i rozplanuj';fSteps.hidden=fCancel.hidden=true;stepList.innerHTML=''}
+// redo = przycisk „Ułóż kroki od nowa z AI”
+async function saveEdit(redo){
+  syncForm();
   const t=S.tasks.find(t=>t.id===editId),sub=fSub.value.trim(),desc=fDesc.value.trim(),dl=fDl.value;
   if(!t){cancelEdit();return alertMsg('To zadanie zostało usunięte (np. na innym urządzeniu).')}
   if(locked())return alertMsg(BUSY_MSG);
   if(!sub||!desc||!dl)return alertMsg('Uzupełnij przynajmniej przedmiot, opis i deadline.');
-  const rows=[...stepList.children].map((r,i)=>{const[a,b]=r.querySelectorAll('input');return{text:a.value.trim(),date:b.value||today(),done:false,_i:i}}).filter(s=>s.text);
+  if(redo&&dl<=today())return alertMsg('Deadline musi być w przyszłości.');
+  if(redo&&!confirm('Ułożyć kroki od nowa z AI? Niezrobione kroki zostaną zastąpione, zrobione zostaną.'))return;
   // zachowaj status "zrobione" dla kroków o niezmienionym tekście
-  rows.forEach(s=>{const o=t.steps.find(o=>o.text===s.text);if(o)s.done=o.done;delete s._i});
+  const rows=[...stepList.children].map(r=>{const[a,b]=r.querySelectorAll('input'),text=a.value.trim(),src=t.steps[r.dataset.i];
+    return{text,date:b.value||today(),done:!!src&&src.done&&src.text.trim()===text}}).filter(s=>s.text);
   const descChanged=desc!==t.desc;
   Object.assign(t,{title:fTitle.value.trim()||sub,subject:sub,desc,deadline:dl});
-  S.colors[sub]=selCol;
-  if(descChanged&&confirm('Opis się zmienił. Rozplanować kroki od nowa?')){fBtn.textContent='Planuję z AI…';fBtn.disabled=true;lockOn();let fresh;try{fresh=await plan(t)}finally{fBtn.disabled=false;lockOff()}
-    // "zrobione" czytamy dopiero po odpowiedzi AI – kroki odhaczone w międzyczasie nie przepadną
+  if(colPicked)S.colors[sub]=selCol;else if(!Object.hasOwn(S.colors,sub))S.colors[sub]=freeCol();
+  let same=true;
+  if(redo||(descChanged&&confirm('Opis się zmienił. Rozplanować kroki od nowa?'))){
+    const f0=formState();let fresh;fBtn.textContent='Planuję z AI…';fBtn.disabled=true;lockOn();
+    try{fresh=redo?await aiPlan(t):await plan(t)}finally{fBtn.disabled=false;fBtn.textContent=editId?'💾 Zapisz zmiany':'+ Dodaj i rozplanuj';lockOff()}
+    if(!fresh){save();render();return toast('AI nie odpowiada – kroki zostały bez zmian. Spróbuj później.',null,null,8000)}
+    // w trakcie planowania mogła zostać otwarta inna edycja albo wpisany nowy tekst – wtedy formularza nie ruszamy
+    same=formState()===f0;
+    // "zrobione" czytamy dopiero po odpowiedzi AI – kroki odhaczone w międzyczasie nie przepadną.
+    // Zrobiony krok zastępuje jeden nowy o tej samej nazwie (kolejne „Powtórki” zostają)
     const done=t.steps.filter(s=>s.done);
-    t.steps=done.concat(fresh.filter(f=>!done.some(d=>d.text===f.text)));if(fellBack)toast(FB_MSG,null,null,8000)}
-  else t.steps=rows;
-  save();cancelEdit();render();tab('cal');
+    for(const d of done){const k=fresh.findIndex(f=>f.text===d.text);if(k>=0)fresh.splice(k,1)}
+    t.steps=done.concat(fresh);if(!redo&&fellBack)toast(FB_MSG,null,null,8000);
+  }else t.steps=rows;
+  save();if(same)cancelEdit();render();if(same)tab('cal');
 }
 function alertMsg(m){let e=document.getElementById('err');if(!e){e=document.createElement('div');e.id='err';e.style.cssText='color:#a32d2d;font-size:13px;margin-top:8px';document.querySelector('#list .btn').after(e)}e.textContent=m;setTimeout(()=>e.textContent='',5000)}
 
@@ -419,7 +534,7 @@ function undoSnap(before,what){
 async function replanDates(t,open){
   const ai=open.length<=40?await aiPlan(t,open.map(s=>s.text)):null;
   if(ai&&ai.length===open.length)return{how:'ai',dates:ai.map((s,k)=>DT.test(s.date)?s.date:open[k].date)};
-  return{how:open.length>40?'big':'fb',dates:schedule(open,t.deadline,t.id).map(s=>s.date)};
+  return{how:open.length>40?'big':'fb',dates:schedule(open,t.deadline,t.id,t.desc).map(s=>s.date)};
 }
 // Przeplanuj: AI rozkłada od nowa niezrobione kroki (z zaległymi), z uwzględnieniem próśb z opisu. Zrobione zostają.
 // Termin dziś: jedyny możliwy dzień to dziś, więc niezrobione kroki trafiają na dziś (bez AI).
@@ -566,6 +681,14 @@ function del(id){if(!confirm('Usunąć zadanie?'))return;S.tasks=S.tasks.filter(
 // tylko własne klucze (przedmiot "constructor" nie może sięgnąć do wbudowanych pól obiektu)
 const cIdx=s=>Object.hasOwn(S.colors,s)?S.colors[s]:0;
 const col=s=>COLORS[cIdx(s)];
+// kolor dla nowego przedmiotu: wolny, a gdy wszystkie są zajęte – najrzadziej używany
+const freeCol=()=>{const n=COLORS.map(()=>0);Object.values(S.colors).forEach(c=>n[c]++);return n.indexOf(Math.min(...n))};
+// kolor w formularzu zadania: wybrany ręcznie, aktualny kolor przedmiotu albo wolny dla nowego (bez przebudowy kółek – stuknięcie by przepadło)
+function renderCols(){
+  const s=fSub.value.trim();if(!colPicked)selCol=Object.hasOwn(S.colors,s)?S.colors[s]:freeCol();
+  if(!fCol.children.length)fCol.innerHTML=COLORS.map((c,i)=>`<span style="background:${c[0]}" onclick="selCol=${i};colPicked=true;renderCols()"></span>`).join('');
+  [...fCol.children].forEach((e,i)=>e.classList.toggle('sel',i===selCol));
+}
 
 function render(){
   const m=monday(week),t0=today();
@@ -607,7 +730,7 @@ function render(){
     return`<div class="card" style="background:${bg};color:${fg}"><div>${header}<br><small>${d}/${t.steps.length} kroków · do ${t.deadline.slice(8)}.${t.deadline.slice(5,7)}</small></div><span style="white-space:nowrap"><button class="x" style="color:${fg}" onclick="edit(${t.id})">✎</button><button class="x" style="color:${fg}" onclick="del(${t.id})">✕</button></span></div>`
   }).join(''):'<div class="empty">Dodaj pierwsze zadanie powyżej.</div>';
   renderAll();
-  fCol.innerHTML=COLORS.map((c,i)=>`<span style="background:${c[0]}" class="${i===selCol?'sel':''}" onclick="selCol=${i};render()"></span>`).join('');
+  syncForm();renderCols();
   renderHist();
 }
 // ===== Szybki skok do miesiąca / dnia =====
@@ -699,15 +822,23 @@ days.addEventListener('touchstart',e=>{
 function startDrag(){
   const b=press.b,r=b.getBoundingClientRect(),g=b.cloneNode(true);g.querySelector('.mvA')?.remove();g.classList.remove('sel');
   g.classList.add('ghost');g.style.width=r.width+'px';document.body.append(g);
-  drag={id:press.id,k:press.k,g,dx:press.x-r.left,dy:press.y-r.top,edgeT:null,ax:press.x};
+  drag={id:press.id,k:press.k,g,dx:press.x-r.left,dy:press.y-r.top,edgeT:null,ax:press.x,sy:press.y,v:0,vT:null};
   eL.style.display=eR.style.display='block';
 }
 function over(){const o=days.querySelector('.over');o&&o.classList.remove('over')}
+// dzień pod palcem; nad dolnym paskiem zakładek liczy się dzień tuż nad paskiem
+const dayAt=(x,y)=>document.elementFromPoint(x,Math.min(y,document.querySelector('.tabs').getBoundingClientRect().top-4))?.closest('.day');
+function mark(){over();dayAt(drag.x,drag.y)?.classList.add('over')}
 function move(x,y){
   drag.x=x;drag.y=y;drag.g.style.left=(x-drag.dx)+'px';drag.g.style.top=(y-drag.dy)+'px';
   // lewo/prawo: każde ~90 px w poziomie zmienia tydzień (w prawo – następny)
   if(Math.abs(x-drag.ax)>90){shiftWeek(x>drag.ax?1:-1);drag.ax=x;navigator.vibrate&&navigator.vibrate(15)}
-  over();const d=document.elementFromPoint(x,y)?.closest('.day');d&&d.classList.add('over');
+  mark();
+  // przy dolnej/górnej krawędzi ekranu lista przewija się sama – można dojść do dni poza ekranem
+  const v=y>innerHeight-110&&y>drag.sy?1:y<70&&y<drag.sy?-1:0;
+  // koniec: ostatni (pierwszy) dzień jest już cały widoczny – lista nie ucieka spod palca
+  const more=()=>{const r=days.getBoundingClientRect(),n=document.querySelector('.tabs').getBoundingClientRect().top;return v>0?r.bottom>n:r.top<0};
+  if(v!==drag.v){drag.v=v;clearInterval(drag.vT);if(v)drag.vT=setInterval(()=>{if(!drag||!more())return;const y0=scrollY;scrollBy(0,v*7);if(scrollY!==y0)mark()},16)}
   const side=x<18?-1:x>innerWidth-18?1:0;
   if(side&&drag.side!==side){clearInterval(drag.edgeT);drag.side=side;drag.edgeT=setInterval(()=>{if(!drag)return;shiftWeek(side);move(drag.x,drag.y)},900)}
   if(!side&&drag.edgeT){clearInterval(drag.edgeT);drag.edgeT=null;drag.side=0}
@@ -725,20 +856,20 @@ function onMove(e){
 }
 function endDrag(){
   clearTimeout(pressT);press=null;if(!drag)return;
-  clearInterval(drag.edgeT);drag.g.remove();eL.style.display=eR.style.display='none';
-  const d=document.elementFromPoint(drag.x,drag.y)?.closest('.day');over();
+  clearInterval(drag.edgeT);clearInterval(drag.vT);drag.g.remove();eL.style.display=eR.style.display='none';
+  const d=dayAt(drag.x,drag.y);over();
   if(d){const t=S.tasks.find(t=>t.id===drag.id);if(t&&t.steps[drag.k]){t.steps[drag.k].date=d.dataset.d;save()}}
   drag=null;dragged=true;setTimeout(()=>dragged=false,400);render();
   if(pendingPull&&!locked()&&!sel){pendingPull=false;pull()}
 }
 
 // ===== Zakładka „Wszystko” + poczekalnia =====
-let fromWait=null;
+let fromWait=null,pickState=''; // pickState = formularz tuż po wybraniu z poczekalni
 const MON=['Styczeń','Luty','Marzec','Kwiecień','Maj','Czerwiec','Lipiec','Sierpień','Wrzesień','Październik','Listopad','Grudzień'];
 function addWait(){
   const title=wTitle.value.trim(),sub=wSub.value.trim(),dl=wDl.value;
   if(!title&&!sub)return toast('Wpisz nazwę albo przedmiot.');
-  if(sub&&!Object.hasOwn(S.colors,sub)){const used=Object.values(S.colors);const c=COLORS.findIndex((_,i)=>!used.includes(i));S.colors[sub]=c<0?0:c}
+  if(sub&&!Object.hasOwn(S.colors,sub))S.colors[sub]=freeCol();
   const w=wEditId&&S.wait.find(w=>w.id===wEditId);
   if(w)Object.assign(w,{title:title||sub,subject:sub,deadline:dl});
   else S.wait.push({id:Date.now(),title:title||sub,subject:sub,deadline:dl,done:false});
@@ -755,8 +886,8 @@ function wDone(id){const w=S.wait.find(w=>w.id===id);if(!w)return;w.done=!w.done
 function wDel(id){if(!confirm('Usunąć z poczekalni?'))return;if(wEditId===id)wReset();S.wait=S.wait.filter(w=>w.id!==id);save();render()}
 function wPlan(id){
   const w=S.wait.find(w=>w.id===id);if(!w)return;cancelEdit();fromWait=id;
-  fTitle.value=w.title;fSub.value=w.subject;fDl.value=w.deadline>today()?w.deadline:'';fDesc.value='';selCol=cIdx(w.subject);
-  fHead.textContent='Rozplanuj z poczekalni';fCancel.hidden=false;
+  fTitle.value=w.title;fSub.value=w.subject;fDl.value=w.deadline>today()?w.deadline:'';fDesc.value='';
+  fHead.textContent='Rozplanuj z poczekalni';fCancel.hidden=false;pickState=formState();
   render();tab('list');scrollTo(0,0);fDesc.focus();
   toast('Opisz, co jest do zrobienia, i stuknij „Dodaj i rozplanuj”.');
 }
@@ -801,6 +932,7 @@ async function loadBackups(){
 // Przywracanie robi serwer: najpierw zapisuje obecny stan jako osobną kopię, więc zawsze da się wrócić (także po 15 s)
 async function restore(k){
   if(locked())return toast(BUSY_MSG);
+  if(absorb()){keepLocal();render()}
   // niewysłane zmiany z tego urządzenia najpierw do chmury, żeby trafiły do kopii sprzed przywrócenia
   for(const end=Date.now()+8000;meta.dirty&&Date.now()<end;){
     if(pushing)await new Promise(r=>setTimeout(r,200)); // zapis już trwa – czekamy na jego wynik
@@ -823,7 +955,8 @@ bkList.addEventListener('click',async e=>{
     toast('Przywrócono kopię.',undo?'↶ Cofnij':null,async()=>{try{if(await restore(undo)===undefined)return;toast('Cofnięto przywrócenie.')}catch(e){toast('Nie udało się cofnąć – użyj kopii „stan sprzed przywrócenia”.')}},15000);
   }catch(e){toast('Nie udało się przywrócić kopii (brak połączenia?).')}
 });
-function tab(x){if(x!=='list'&&fromWait&&!editId&&!locked())cancelEdit();cal.hidden=x!=='cal';list.hidden=x!=='list';all.hidden=x!=='all';tCal.classList.toggle('on',x==='cal');tList.classList.toggle('on',x==='list');tAll.classList.toggle('on',x==='all')}
+// wybór z poczekalni znika po wyjściu z zakładki tylko wtedy, gdy nic jeszcze nie wpisano
+function tab(x){if(x!=='list'&&fromWait&&!editId&&!locked()&&formState()===pickState)cancelEdit();cal.hidden=x!=='cal';list.hidden=x!=='list';all.hidden=x!=='all';tCal.classList.toggle('on',x==='cal');tList.classList.toggle('on',x==='list');tAll.classList.toggle('on',x==='all')}
 // ===== Przedmioty: nazwa + typ zajęć (np. "Osobowość · Wykład") =====
 // Typ jest częścią nazwy-klucza, więc "Osobowość · Wykład" i "Osobowość · Konwersatorium" to dwa osobne przedmioty.
 const KINDS=['Wykład','Ćwiczenia','Laboratorium','Konwersatorium','Seminarium'];
@@ -851,7 +984,7 @@ function chips(sel){return['',...KINDS].map(k=>`<button type="button" class="${k
 let nKindSel='',subjEdit=null;
 function addSubj(){
   const p=subjParts(nSub.value.trim()),n=p.name.slice(0,180);if(!n)return;const key=subjKey(n,nKindSel||p.kind);
-  if(!Object.hasOwn(S.colors,key)){const used=Object.values(S.colors);let c=COLORS.findIndex((_,i)=>!used.includes(i));S.colors[key]=c<0?0:c;save()}
+  if(!Object.hasOwn(S.colors,key)){S.colors[key]=freeCol();save()}
   nSub.value='';nKindSel='';render();
 }
 nKind.addEventListener('click',e=>{const b=e.target.closest('[data-kind]');if(!b)return;nKindSel=b.dataset.kind;nKind.innerHTML=chips(nKindSel)});
@@ -922,10 +1055,11 @@ for(const[inp,dd]of[[fSub,subs],[wSub,wSubs]]){
   inp.addEventListener('focus',()=>showSubs(inp,dd,true));
   inp.addEventListener('input',()=>showSubs(inp,dd,false));
   dd.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')e.preventDefault()});
-  dd.addEventListener('click',e=>{const d=e.target.closest('[data-s]');if(!d)return;inp.value=d.dataset.s;dd.hidden=true;inp.blur();if(inp===fSub){selCol=cIdx(fSub.value);render()}});
+  dd.addEventListener('click',e=>{const d=e.target.closest('[data-s]');if(!d)return;inp.value=d.dataset.s;dd.hidden=true;inp.blur();if(inp===fSub){colPicked=false;renderCols()}});
 }
 document.addEventListener('pointerdown',e=>{const c=e.target.closest('.combo');if(!c||!c.contains(subs))subs.hidden=true;if(!c||!c.contains(wSubs))wSubs.hidden=true});
-fSub.addEventListener('change',()=>{if(Object.hasOwn(S.colors,fSub.value)){selCol=cIdx(fSub.value);render()}});
+fSub.addEventListener('input',renderCols);
+fSub.addEventListener('change',()=>{if(Object.hasOwn(S.colors,fSub.value.trim()))colPicked=false;renderCols()});
 
 S=load();
 try{localStorage.removeItem('planer_undo')}catch(e){} // po poprzedniej wersji (cofanie tylko na urządzeniu)
