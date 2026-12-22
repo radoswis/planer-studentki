@@ -16,6 +16,7 @@ export default {
 };
 
 const BACKUP_DAYS = 30; // automatyczne kopie trzymamy 30 dni
+const DEL_MAX = 10; // tyle kopii „sprzed usunięcia” trzymamy
 const BACKUP_KEY = /^backup-[\w-]+$/;
 
 // Porządkuje dane: tylko znane pola, poprawne typy, daty RRRR-MM-DD, id liczbowe.
@@ -78,11 +79,14 @@ export class Store extends DurableObject {
         undoKey = 'backup-restore-' + now.toISOString().slice(0, 19).replace(/:/g, '-');
         puts[undoKey] = cur;
       }
+      // zapis usuwa zadanie lub pozycję z poczekalni – poprzedni stan zostaje w kopii
+      const ids = d => [...d.tasks.map(t => 't' + t.id), ...(d.wait || []).map(w => 'w' + w.id)], left = new Set(ids(next.data));
+      if (why !== 'restore' && ids(cur.data).some(k => !left.has(k))) puts['backup-del-' + now.toISOString().slice(0, 19).replace(/:/g, '-')] = cur;
       if ((await st.get('backupDay')) !== day) { puts['backup-auto-' + day] = cur; puts.backupDay = day; }
     }
     await st.put(puts); // wszystko naraz, atomowo
     this.mirror();
-    if (undoKey || puts.backupDay) this.ctx.waitUntil(this.prune());
+    if (Object.keys(puts).length > 1) this.ctx.waitUntil(this.prune());
     return { ...next, undoKey };
   }
   // Lustro w KV: zapisy po kolei, zawsze najnowszy stan; błąd (np. limit zapisów KV) nie wpływa na dane
@@ -93,10 +97,12 @@ export class Store extends DurableObject {
     }).catch(() => {});
     this.ctx.waitUntil(this.mirrorQ);
   }
-  // usuwa kopie starsze niż BACKUP_DAYS
+  // usuwa kopie starsze niż BACKUP_DAYS i nadmiar kopii „sprzed usunięcia”
   async prune() {
     const old = new Date(Date.now() - BACKUP_DAYS * 864e5).toISOString().slice(0, 10);
-    const keys = [...(await this.ctx.storage.list({ prefix: 'backup-' })).keys()].filter(k => stamp(k).slice(0, 10) < old);
+    const all = [...(await this.ctx.storage.list({ prefix: 'backup-' })).keys()];
+    const extra = new Set(all.filter(k => k.startsWith('backup-del-')).sort().slice(0, -DEL_MAX));
+    const keys = all.filter(k => extra.has(k) || stamp(k).slice(0, 10) < old);
     if (keys.length) await this.ctx.storage.delete(keys);
   }
   async backup(key) {
@@ -249,22 +255,26 @@ function spread(steps, today, last, busy, avoid) {
   return out.concat(tail);
 }
 
-// Przesuwa kroki z dni, których studentka chce unikać, na najbliższy dozwolony dzień; kolejność dat nie może się cofać
-// Przy przesuwaniu: nie więcej niż 2 kroki dziennie z tego zadania, najpierw dni wolne od innych zadań
+// Dopasowuje daty od AI: bez dni, których studentka chce unikać, i najwyżej 2 kroki dziennie z tego zadania (więcej tylko,
+// gdy inaczej się nie zmieszczą). Kolejność zostaje. Każdy krok zostawia miejsce dla następnych, więc nic nie piętrzy się przed terminem.
 function fixDays(steps, today, last, avoid, busy) {
-  const n = {}, isBusy = d => busy && typeof busy === 'object' && Number(busy[d]) > 0;
-  let prev = today;
-  return steps.map(s => {
-    let date = s.date < prev ? prev : s.date;
-    const bad = d => avoid.has(dow(d)) || (n[d] || 0) >= 2;
-    if (bad(date)) {
-      const cands = [];
-      for (let o = 0; o <= 14; o++) for (const x of o ? [o, -o] : [0]) { const d = addD(date, x); if (d >= prev && d <= last && !bad(d)) cands.push(d); }
-      date = cands.find(d => !isBusy(d)) || cands[0] || date;
+  const isBusy = d => busy && typeof busy === 'object' && Number(busy[d]) > 0;
+  let A = [];
+  for (let d = today; A.length < 4000; d = addD(d, 1)) { A.push(d); if (d >= last) break; }
+  const free = A.filter(d => !avoid.has(dow(d)));
+  if (free.length) A = free;
+  const n = steps.length, cap = Math.max(2, Math.ceil(n / A.length)), cnt = A.map(() => 0);
+  let prev = 0;
+  return steps.map((s, i) => {
+    let best = prev, score = Infinity;
+    for (let j = prev; j < A.length; j++) {
+      if (cnt[j] >= cap || (A.length - j) * cap - cnt[j] < n - i) continue; // dzień pełny albo reszta by się nie zmieściła
+      const off = Math.round((new Date(A[j]) - new Date(s.date)) / 864e5);
+      const v = off ? Math.abs(off) * 2 + (off < 0) + (isBusy(A[j]) ? 6 : 0) : 0; // najbliższy dzień, chętniej wolny
+      if (v < score) { score = v; best = j; }
     }
-    n[date] = (n[date] || 0) + 1;
-    prev = date;
-    return { ...s, date };
+    cnt[best]++; prev = best;
+    return { ...s, date: A[best] };
   });
 }
 
