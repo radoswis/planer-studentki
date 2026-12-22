@@ -83,6 +83,7 @@ textarea{min-height:70px;resize:vertical}
 .ovl{border:0;background:none;padding:4px 0;font:inherit;color:inherit;text-decoration:underline;cursor:pointer}
 .toast{position:fixed;left:12px;right:12px;bottom:64px;max-width:496px;margin:0 auto;background:#2c2c2a;color:#fff;border-radius:12px;padding:12px 14px;font-size:14px;display:flex;align-items:center;gap:10px;z-index:30;box-shadow:0 6px 18px rgba(0,0,0,.25)}
 .toast span{flex:1}.toast button{background:none;border:1px solid #fff;color:#fff;border-radius:8px;padding:8px 12px;font-size:14px;font-weight:600}
+.upd{position:sticky;top:8px;margin:0 0 10px;background:#0f5a44;color:#fff;border-radius:12px;padding:8px 8px 8px 14px;font-size:14px;display:flex;align-items:center;gap:10px;z-index:31;box-shadow:0 6px 18px rgba(0,0,0,.25)}.upd span{flex:1}.upd button{min-height:44px;background:none;border:1px solid #fff;color:#fff;border-radius:8px;padding:8px 14px;font-size:14px;font-weight:600}
 .btn:disabled{opacity:.6}
 .bkrow{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid #e4e1d8;font-size:14px}
 </style>
@@ -105,8 +106,10 @@ textarea{min-height:70px;resize:vertical}
   <div class="hint">Stuknij krok, aby oznaczyć jako zrobiony. Przytrzymaj, aby podnieść krok – potem przeciągaj: w górę/dół zmienia dzień, w lewo/prawo tydzień, a przy brzegu ekranu lista sama się przewija. Stuknij obok, aby skończyć.</div>
 </section>
 <section id="list" hidden>
+  <button class="btn" id="fNew" style="margin-top:0" onclick="openForm()">+ Nowe zadanie</button>
+  <div id="fBox">
   <h1 id="fHead">Nowe zadanie</h1>
-  <div id="fPickW"><label>Wybierz zadanie z poczekalni</label><select id="fPick" onchange="this.value?wPlan(+this.value):(cancelEdit(),render())"></select></div>
+  <div id="fPickW"><label>Wybierz zadanie z poczekalni</label><select id="fPick" onchange="this.value?wPlan(+this.value):(cancelEdit(),formOpen=true,render())"></select></div>
   <label>Nazwa zadania</label><input id="fTitle" placeholder="np. Przygotowanie na zjazd">
   <label>Przedmiot</label><div class="combo"><input id="fSub" placeholder="np. Psychologia poznawcza" autocomplete="off"><button type="button" class="cbtn" onclick="toggleSubs(fSub,subs)">▾</button><div id="subs" class="dd" hidden></div></div>
   <label>Co dokładnie jest do zrobienia</label><textarea id="fDesc" maxlength="2000" placeholder="Pisz swobodnie, np.: przeczytać rozdz. 3–5, prezentacja na 10 min. W środy pracuję, w weekendy nie mam czasu."></textarea>
@@ -114,7 +117,8 @@ textarea{min-height:70px;resize:vertical}
   <label>Kolor przedmiotu</label><div class="colors" id="fCol"></div>
   <div id="fSteps" hidden><label>Kroki (tekst i dzień)</label><div id="stepList"></div><button class="btn2" onclick="addStepRow()">+ krok</button> <button class="btn2" id="fRedo" onclick="saveEdit(true)">✨ Ułóż kroki od nowa z AI</button></div>
   <button class="btn" id="fBtn" onclick="addTask()">+ Dodaj i rozplanuj</button>
-  <button class="btn2" id="fCancel" style="width:100%;margin-top:8px" hidden onclick="cancelEdit()">Anuluj edycję</button>
+  <button class="btn2" id="fCancel" style="width:100%;margin-top:8px" onclick="closeForm()">Anuluj</button>
+  </div>
   <h1 style="margin-top:22px">Zadania</h1>
   <div id="tasks"></div>
   <h1 style="margin-top:22px">Moje przedmioty</h1>
@@ -142,6 +146,7 @@ textarea{min-height:70px;resize:vertical}
 </main>
 <nav class="tabs"><button id="tCal" class="on" onclick="tab('cal')"><span class="calI"></span> Kalendarz</button><button id="tList" onclick="tab('list')">📝 Lista zadań</button><button id="tAll" onclick="tab('all')">🗂 Wszystko</button></nav>
 <script>
+const PAGE_SRC=[document.currentScript.textContent,document.querySelector('style').textContent]; // kod tej wersji – do wykrycia nowszej
 const AI_URL = '/api/plan';
 const COLORS=[['#d9ede3','#0f5a44'],['#dce9f7','#0c447c'],['#f6dde6','#72243e'],['#f8e8cc','#633806'],['#e6e3f8','#3c3489'],['#f3e0d8','#712b13'],['#d6eef2','#0b5563'],['#e9f2d2','#3b5a0e'],['#fbe0d3','#8a2e0a'],['#f0dcf2','#6a1f72'],['#fff2c2','#6b5300'],['#e4e4e1','#3a3a37'],['#d9e2fb','#1f3a8a'],['#fbd9d9','#8a1c1c'],['#d5f2e0','#14532d'],['#f7e3f0','#831843']];
 const DAYS=['Nd','Pon','Wt','Śr','Czw','Pt','Sob'];
@@ -392,7 +397,9 @@ function steps(desc){
 }
 
 // Obciążenie dni przez inne zadania
-function loads(skipId){const m={};S.tasks.forEach(t=>{if(t.id===skipId)return;t.steps.forEach(s=>{if(!s.done)m[s.date]=(m[s.date]||0)+1})});return m}
+// notYet = zadania czekające w „Przeplanuj wszystko”: ich stare daty zaraz się zmienią, więc nie zajmują dni
+let notYet=null;
+function loads(skipId){const m={};S.tasks.forEach(t=>{if(t.id===skipId||notYet?.has(t.id))return;t.steps.forEach(s=>{if(!s.done)m[s.date]=(m[s.date]||0)+1})});return m}
 
 // Rozkłada kroki od dziś do dnia przed deadline'em, wybierając najmniej obciążone dni
 // i omijając dni, o które studentka prosi w opisie
@@ -430,6 +437,11 @@ async function plan(t){
 const FB_MSG='AI teraz nie odpowiada – kroki ułożono prostszym algorytmem. Później otwórz zadanie (✎) i stuknij „Ułóż kroki od nowa z AI”.';
 
 const formState=()=>JSON.stringify([editId,fromWait,fTitle.value,fSub.value,fDesc.value,fDl.value,[...stepList.querySelectorAll('input')].map(i=>i.value)]);
+// Formularz jest zwinięty do „+ Nowe zadanie”; otwarty przy dodawaniu, edycji, wyborze z poczekalni i gdy nie ma jeszcze zadań
+let formOpen=false;
+function showForm(){const o=!!(formOpen||editId||fromWait||!S.tasks.length);fBox.hidden=!o;fNew.hidden=o;fCancel.hidden=!(formOpen||editId||fromWait)}
+function openForm(){formOpen=true;showForm();scrollTo(0,0);fTitle.focus()}
+function closeForm(){if(!editId&&formState()!==pristine&&!confirm('Odrzucić wpisany tekst?'))return;cancelEdit();render()}
 // Szkic: niedokończony formularz przetrwa zamknięcie aplikacji przez telefon. pristine = formularz, którego nikt nie ruszył
 const DRAFT='planer_draft';let pristine='';
 function saveDraft(){try{
@@ -440,7 +452,8 @@ function saveDraft(){try{
 function restoreDraft(){
   let d=null;try{d=JSON.parse(localStorage.getItem(DRAFT))}catch(e){}
   if(!d||!(Date.now()-d.at<7*864e5)||(d.editId&&!S.tasks.some(t=>t.id===d.editId)))return saveDraft();
-  if(d.editId)edit(d.editId);else if(S.wait.some(w=>w.id===d.fromWait))openWait(d.fromWait);
+  formOpen=true;if(d.editId)edit(d.editId);else if(S.wait.some(w=>w.id===d.fromWait))openWait(d.fromWait);
+  formOpen=true;
   fTitle.value=d.title||'';fSub.value=d.sub||'';fDesc.value=d.desc||'';fDl.value=d.dl||'';
   if(COLORS[d.col]){colPicked=true;selCol=d.col}
   if(d.editId&&Array.isArray(d.base?.steps)){
@@ -467,7 +480,7 @@ async function addTask(){
   S.tasks.push(t);save();
   // formularz czyścimy tylko, gdy nikt go nie ruszył w trakcie planowania (inna edycja, wpisywane kolejne zadanie)
   const same=formState()===f0;
-  if(same)cancelEdit();else if(wid&&fromWait===wid){fromWait=null;fHead.textContent='Nowe zadanie';fCancel.hidden=true}
+  if(same)cancelEdit();else{formOpen=true;if(wid&&fromWait===wid){fromWait=null;fHead.textContent='Nowe zadanie'}}
   saveDraft();render();if(same)tab('cal');
   if(fellBack)toast(FB_MSG,null,null,8000);else if(!same)toast(`Dodano do kalendarza: ${t.title}`);
 }
@@ -482,7 +495,7 @@ function edit(id){
   fTitle.value=t.title;fSub.value=t.subject;fDesc.value=t.desc;fDl.value=t.deadline;fDl.min='';
   editBase={title:t.title,subject:t.subject,desc:t.desc,deadline:t.deadline,steps:planOf(t)};
   stepList.innerHTML=t.steps.map(stepRow).join('');
-  fHead.textContent='Edytuj zadanie';fBtn.textContent='💾 Zapisz zmiany';fSteps.hidden=fCancel.hidden=false;pristine=formState();
+  fHead.textContent='Edytuj zadanie';fBtn.textContent='💾 Zapisz zmiany';fSteps.hidden=false;pristine=formState();
   render();tab('list');scrollTo(0,0);
 }
 // Zadanie zmieniło się przy otwartej edycji (przesunięty krok, przeplanowanie, inne urządzenie):
@@ -503,7 +516,7 @@ function syncForm(){
   now.forEach((s,j)=>{if(!known.has(j))stepList.insertAdjacentHTML('beforeend',stepRow(s,j))});
   editBase.steps=now;
 }
-function cancelEdit(){editId=null;editBase=null;fromWait=null;colPicked=false;fTitle.value='';fDesc.value='';fDl.value='';fDl.min=addD(today(),1);fHead.textContent='Nowe zadanie';fBtn.textContent='+ Dodaj i rozplanuj';fSteps.hidden=fCancel.hidden=true;stepList.innerHTML='';pristine=formState();saveDraft()}
+function cancelEdit(){editId=null;editBase=null;fromWait=null;colPicked=false;fTitle.value='';fDesc.value='';fDl.value='';fDl.min=addD(today(),1);fHead.textContent='Nowe zadanie';fBtn.textContent='+ Dodaj i rozplanuj';fSteps.hidden=true;stepList.innerHTML='';formOpen=false;showForm();pristine=formState();saveDraft()}
 // redo = przycisk „Ułóż kroki od nowa z AI”
 async function saveEdit(redo){
   syncForm();
@@ -538,16 +551,16 @@ async function saveEdit(redo){
   save();if(same)cancelEdit();saveDraft();render();if(same)tab('cal');
   if(late&&confirm('Część kroków wypada po terminie zadania. Rozplanować niezrobione kroki od nowa, przed terminem?'))replanOne(id);
 }
-function alertMsg(m){let e=document.getElementById('err');if(!e){e=document.createElement('div');e.id='err';e.style.cssText='color:#a32d2d;font-size:13px;margin-top:8px';document.querySelector('#list .btn').after(e)}e.textContent=m;setTimeout(()=>e.textContent='',5000)}
+function alertMsg(m){let e=document.getElementById('err');if(!e){e=document.createElement('div');e.id='err';e.style.cssText='color:#a32d2d;font-size:13px;margin-top:8px';fBtn.after(e)}e.textContent=m;setTimeout(()=>e.textContent='',5000)}
 
 // ===== Przeplanowanie i zadania po terminie =====
 // liczba + polska odmiana: pl(2,'krok','kroki','kroków') → "2 kroki"
 const pl=(n,a,b,c)=>`${n} ${n===1?a:n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?b:c}`;
 // data DD.MM (z rokiem, gdy to nie jest bieżący rok)
 const dm=d=>`${d.slice(8)}.${d.slice(5,7)}${d.slice(0,4)!==today().slice(0,4)?'.'+d.slice(0,4):''}`;
-// Po terminie: deadline minął (albo go brak), a zostały niezrobione kroki z minionych dni.
+// Po terminie: deadline minął (albo go brak), a zostały niezrobione kroki z minionych dni albo zadanie nie ma kroków.
 // Takich zadań nie da się przeplanować przed terminem – w kalendarzu mają własne działania (nowy termin, od dziś, zrobione).
-const overdue=(t0=today())=>S.tasks.filter(t=>t.deadline<t0&&t.steps.some(s=>!s.done&&s.date<t0));
+const overdue=(t0=today())=>S.tasks.filter(t=>t.deadline<t0&&(!t.steps.length||t.steps.some(s=>!s.done&&s.date<t0)));
 // stan zadań przed akcją – do „Cofnij”
 const snap=ts=>new Map(ts.map(t=>[t.id,{deadline:t.deadline,steps:JSON.stringify(t.steps)}]));
 // Cofa akcję: przywraca tylko to, co zmieniła (daty kroków, „zrobione”, termin). Kroki dopasowujemy po tekście,
@@ -576,24 +589,25 @@ async function replanDates(t,open){
 // Zadania po terminie pomijamy – przed terminem nie ma już dni; mają własne działania w sekcji „Po terminie”.
 async function replanAll(){
   const t0=today(),over=overdue(t0).length;
-  const todo=S.tasks.filter(t=>t.deadline>t0?t.steps.some(s=>!s.done):t.deadline===t0&&t.steps.some(s=>!s.done&&s.date!==t0));
+  const todo=S.tasks.filter(t=>t.deadline>t0?t.steps.some(s=>!s.done):t.deadline===t0&&t.steps.some(s=>!s.done&&s.date!==t0))
+    .sort((a,b)=>a.deadline.localeCompare(b.deadline)); // najbliższy termin pierwszy wybiera dni
   if(!todo.length){
     if(over)return showOver(`${pl(over,'zadanie ma','zadania mają','zadań ma')} miniony termin, więc nie da się ${over===1?'go':'ich'} przeplanować. Wybierz, co z ${over===1?'nim':'nimi'} zrobić, w sekcji „Po terminie”.`);
     return toast('Nie ma nic do przeplanowania.');
   }
   if(locked())return toast(BUSY_MSG);
   // do cofnięcia zapamiętujemy tylko przeplanowywane zadania
-  const before=snap(todo);let ai=0,fb=0,big=0,td=0;lockOn();rBtn.disabled=true;
+  const before=snap(todo);let ai=0,fb=0,big=0,td=0;lockOn();rBtn.disabled=true;notYet=new Set(todo.map(t=>t.id));
   try{
     for(const [i,t] of todo.entries()){
       rBtn.textContent=`Przeplanowuję z AI… ${i+1}/${todo.length}`;
-      const open=t.steps.filter(s=>!s.done);let dates;
+      const open=t.steps.filter(s=>!s.done);let dates;notYet.delete(t.id);
       if(t.deadline===t0){td++;dates=open.map(()=>t0)}
       else{const r=await replanDates(t,open);dates=r.dates;if(r.how==='ai')ai++;else if(r.how==='big')big++;else fb++}
       // stan kroków czytamy po odpowiedzi AI: krok odhaczony w międzyczasie zostaje zrobiony i nie dostaje nowej daty
       t.steps=t.steps.map(s=>{const k=open.indexOf(s);return k<0||s.done?s:{...s,date:dates[k]}});
     }
-  }finally{lockOff();rBtn.disabled=false;rBtn.textContent='↻ Przeplanuj wszystko'}
+  }finally{notYet=null;lockOff();rBtn.disabled=false;rBtn.textContent='↻ Przeplanuj wszystko'}
   const hid=addHist('replan','Przeplanuj wszystko',before);
   save();render();
   const why=[fb&&`${fb} zad. prostszym algorytmem – AI nie odpowiada`,big&&`${big} zad. ma ponad 40 kroków, więc ułożono je prostszym algorytmem`,
@@ -707,6 +721,10 @@ function fromToday(id){
 function allDone(id){
   if(locked())return toast(BUSY_MSG);
   const t=S.tasks.find(x=>x.id===id);if(!t)return;
+  if(!t.steps.length){ // zadanie bez kroków: „zrobione” zapisujemy jako jeden odhaczony krok
+    t.steps=[{text:t.title||t.subject,date:today(),done:true}];save();render();
+    return toast('Oznaczono jako zrobione.','↶ Cofnij',()=>{const x=S.tasks.find(x=>x.id===id);if(x){x.steps=[];save();render()}},15000);
+  }
   const open=t.steps.filter(s=>!s.done);if(!open.length)return;
   const before=snap([t]);open.forEach(s=>s.done=true);
   save();render();
@@ -720,9 +738,9 @@ function ovHTML(t,t0,blk){
   const act=e?`<div class="ovd"><label for="ovIn">Nowy termin</label><input id="ovIn" type="date" min="${addD(t0,1)}" max="2100-12-31" value="${esc(e.val)}"${dis} oninput="ovSet(this.value)" onchange="ovSet(this.value)" onkeydown="if(event.key==='Enter')newDeadline(${t.id});else if(event.key==='Escape')ovClose()"></div>`
       +`<div class="ovb"><button type="button" class="btn2 pri"${dis} onclick="newDeadline(${t.id})">${e.busy?'Planuję z AI…':'Zapisz i rozplanuj'}</button><button type="button" class="btn2"${dis} onclick="ovClose()">Anuluj</button></div>`
     :`<div class="ovb"><button type="button" class="btn2" aria-label="Nowy termin: ${ttl}" onclick="ovOpen(${t.id})">Nowy termin</button>`
-      +`<button type="button" class="btn2" aria-label="Przenieś zaległe kroki od dziś: ${ttl}" onclick="fromToday(${t.id})">Od dziś</button>`
+      +(steps?`<button type="button" class="btn2" aria-label="Przenieś zaległe kroki od dziś: ${ttl}" onclick="fromToday(${t.id})">Od dziś</button>`:'')
       +`<button type="button" class="btn2" aria-label="Oznacz całe zadanie jako zrobione: ${ttl}" onclick="allDone(${t.id})">✓ Zrobione</button></div>`;
-  return`<div class="ovt" data-ov="${t.id}"><div class="ovh"><strong>${name}</strong> – ${t.deadline?`termin minął ${dm(t.deadline)}`:'bez terminu'}</div>${steps}${act}</div>`;
+  return`<div class="ovt" data-ov="${t.id}"><div class="ovh"><strong>${name}</strong> – ${t.deadline?`termin minął ${dm(t.deadline)}`:'bez terminu'}</div>${steps||'<div class="empty">bez kroków</div>'}${act}</div>`;
 }
 function toggle(id,i){if(dragged||Date.now()-swiped<400)return;const t=S.tasks.find(t=>t.id===id);if(!t||!t.steps[i])return;t.steps[i].done=!t.steps[i].done;save();render()}
 // Usuwa zadania/pozycje spełniające warunek; „Cofnij” wstawia je z powrotem (z kolorem przedmiotu)
@@ -797,7 +815,7 @@ function render(){
   tasks.innerHTML=(todo.map(card).join('')||`<div class="empty">${fin.length?'Wszystko zrobione 🎉':'Dodaj pierwsze zadanie powyżej.'}</div>`)
     +(fin.length?`<details${finOpen?' open':''} ontoggle="finOpen=this.open"><summary class="fin">✓ Zrobione (${fin.length})</summary>${fin.map(card).join('')}</details>`:'');
   renderAll();
-  syncForm();renderCols();
+  showForm();syncForm();renderCols();
   renderHist();
 }
 // ===== Szybki skok do miesiąca / dnia =====
@@ -871,7 +889,7 @@ function selSet(id,k){
 function selEnd(){if(!sel)return;sel=null;render();if(pendingPull&&!locked()){pendingPull=false;pull()}}
 // w trybie przesuwania stuknięcie: zaznaczony krok = nic, cokolwiek innego = koniec (bez innej akcji)
 document.addEventListener('click',e=>{
-  if(!sel||e.target.closest('.toast'))return;e.stopPropagation();e.preventDefault();
+  if(!sel||e.target.closest('.toast,.upd'))return;e.stopPropagation();e.preventDefault();
   if(!e.target.closest('.blk.sel'))selEnd();
 },true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sel)selEnd()});
@@ -957,7 +975,7 @@ function wDel(id){const w=S.wait.find(w=>w.id===id);if(!w||!confirm('Usunąć z 
 function openWait(id){
   const w=S.wait.find(w=>w.id===id);if(!w)return false;cancelEdit();fromWait=id;
   fTitle.value=w.title;fSub.value=w.subject;fDl.value=w.deadline>today()?w.deadline:'';fDesc.value='';
-  fHead.textContent='Rozplanuj z poczekalni';fCancel.hidden=false;pristine=formState();return true;
+  fHead.textContent='Rozplanuj z poczekalni';pristine=formState();return true;
 }
 function wPlan(id){
   if(!openWait(id))return;
@@ -969,13 +987,17 @@ function renderPick(){
   fPickW.hidden=!ws.length;
   fPick.innerHTML='<option value="">— nowe zadanie —</option>'+ws.map(w=>`<option value="${w.id}"${w.id===fromWait?' selected':''}>${esc(w.title)}${w.subject&&w.subject!==w.title?' · '+esc(w.subject):''}${w.deadline?' · '+w.deadline.slice(8)+'.'+w.deadline.slice(5,7):''}</option>`).join('');
 }
+let allFin=false; // rozwinięte „Zrobione” w zakładce Wszystko
 function renderAll(){renderPick();
   if(wEditId&&!S.wait.some(w=>w.id===wEditId))wReset();
   const items=S.tasks.map(t=>({t,dl:t.deadline,done:t.steps.length>0&&t.steps.every(s=>s.done)})).concat(S.wait.map(w=>({w,dl:w.deadline||'',done:w.done})));
   if(!items.length){allList.innerHTML='<div class="empty">Na razie pusto.</div>';return}
   items.sort((a,b)=>!a.dl&&!b.dl?0:!a.dl?1:!b.dl?-1:a.dl.localeCompare(b.dl));
+  const open=items.filter(i=>!i.done),fin=items.filter(i=>i.done).reverse();
   let h='',last=null;const t0=today(),ovIds=new Set(overdue(t0).map(t=>t.id));
-  for(const it of items){
+  // na górze rzeczy do zrobienia od najbliższej daty; zrobione zwinięte na dole, najnowsze pierwsze
+  for(const it of[...open,...fin]){
+    if(it===fin[0]){h+=`${open.length?'':'<div class="empty">Wszystko zrobione 🎉</div>'}<details${allFin?' open':''} ontoggle="allFin=this.open"><summary class="fin">✓ Zrobione (${fin.length})</summary>`;last=null}
     const o=it.t||it.w,[bg,fg]=col(o.subject);
     const grp=it.dl?MON[+it.dl.slice(5,7)-1]+' '+it.dl.slice(0,4):'Bez daty';
     if(grp!==last){h+=`<h2 style="font-size:15px;margin:16px 0 4px;color:#777">${grp}</h2>`;last=grp}
@@ -987,7 +1009,7 @@ function renderAll(){renderPick();
     const btns=it.w?`<span style="white-space:nowrap"><button class="x" style="color:${fg}" title="Zrobione" onclick="wDone(${o.id})">${o.done?'↶':'✓'}</button>${o.done?'':`<button class="x" style="color:${fg}" title="Rozplanuj" onclick="wPlan(${o.id})">${calI(it.dl)}</button>`}<button class="x" style="color:${fg}" title="Edytuj" onclick="wEdit(${o.id})">✎</button><button class="x" style="color:${fg}" onclick="wDel(${o.id})">✕</button></span>`:`<span style="white-space:nowrap"><button class="x" style="color:${fg}" title="Edytuj" onclick="edit(${o.id})">✎</button><button class="x" style="color:${fg}" onclick="del(${o.id})">✕</button></span>`;
     h+=`<div class="card" style="background:${bg};color:${fg};${it.done?'opacity:.55':''}"><div>${name}<br><small>${[date,info,st].filter(Boolean).join(' · ')}</small></div>${btns}</div>`;
   }
-  allList.innerHTML=h;
+  allList.innerHTML=h+(fin.length?'</details>':'');
 }
 // ===== Kopie zapasowe =====
 const bkName=k=>{
@@ -1028,8 +1050,8 @@ bkList.addEventListener('click',async e=>{
     toast('Przywrócono kopię.',undo?'↶ Cofnij':null,async()=>{try{if(await restore(undo)===undefined)return;toast('Cofnięto przywrócenie.')}catch(e){toast('Nie udało się cofnąć – użyj kopii „stan sprzed przywrócenia”.')}},15000);
   }catch(e){toast('Nie udało się przywrócić kopii (brak połączenia?).')}
 });
-// wybór z poczekalni znika po wyjściu z zakładki tylko wtedy, gdy nic jeszcze nie wpisano
-function tab(x){if(x!=='list'&&fromWait&&!editId&&!locked()&&formState()===pristine)cancelEdit();cal.hidden=x!=='cal';list.hidden=x!=='list';all.hidden=x!=='all';tCal.classList.toggle('on',x==='cal');tList.classList.toggle('on',x==='list');tAll.classList.toggle('on',x==='all')}
+// pusty formularz i wybór z poczekalni znikają po wyjściu z zakładki tylko wtedy, gdy nic jeszcze nie wpisano
+function tab(x){if(x!=='list'&&(fromWait||formOpen)&&!editId&&!locked()&&formState()===pristine)cancelEdit();cal.hidden=x!=='cal';list.hidden=x!=='list';all.hidden=x!=='all';tCal.classList.toggle('on',x==='cal');tList.classList.toggle('on',x==='list');tAll.classList.toggle('on',x==='all')}
 // ===== Przedmioty: nazwa + typ zajęć (np. "Osobowość · Wykład") =====
 // Typ jest częścią nazwy-klucza, więc "Osobowość · Wykład" i "Osobowość · Konwersatorium" to dwa osobne przedmioty.
 const KINDS=['Wykład','Ćwiczenia','Laboratorium','Konwersatorium','Seminarium'];
@@ -1089,7 +1111,7 @@ function saveSubj(){
 }
 function delSubj(n){
   const k=S.tasks.filter(t=>t.subject===n).length+S.wait.filter(w=>w.subject===n).length;
-  if(!confirm(k?`Przedmiot „${n}” ma ${k} zadań. Usunąć przedmiot razem z zadaniami?`:`Usunąć przedmiot „${n}”?`))return;
+  if(!confirm(k?`Przedmiot „${n}” ma ${pl(k,'zadanie','zadania','zadań')}. Usunąć przedmiot razem z ${k===1?'nim':'nimi'}?`:`Usunąć przedmiot „${n}”?`))return;
   if(subjEdit?.key===n)subjEdit=null;
   removeItems(x=>x.subject===n,`Usunięto przedmiot: ${n}`,n);
 }
@@ -1139,6 +1161,23 @@ try{localStorage.removeItem('planer_undo')}catch(e){} // po poprzedniej wersji (
 fDl.min=addD(today(),1);pristine=formState();
 render();restoreDraft();
 setSync(meta.dirty?'Zapisywanie…':'Łączenie z chmurą…');pull();
+// Aplikacja otwarta przez wiele dni nie widzi wdrożeń: porównujemy kod strony na serwerze z własnym i proponujemy odświeżenie.
+// Sprawdzamy 5 s po starcie, po powrocie do aplikacji i co minutę – ale nie częściej niż co 10 minut.
+let updAt=0;
+async function checkUpdate(){
+  if(document.visibilityState!=='visible'||Date.now()-updAt<6e5||document.getElementById('upd'))return;
+  updAt=Date.now();
+  try{
+    const r=await fetch('/',{cache:'no-store'});if(!r.ok)return;const h=await r.text();
+    // strona logowania do Wi-Fi itp. to nie nowa wersja
+    if(!h.includes('id="tCal"')||!h.includes('</html>')||PAGE_SRC.every(s=>h.includes(s)))return;
+    const e=document.createElement('div');e.id='upd';e.className='upd';e.setAttribute('role','status');
+    e.innerHTML='<span>Jest nowa wersja aplikacji.</span><button type="button">Odśwież</button>';
+    e.querySelector('button').onclick=()=>locked()?toast(BUSY_MSG):location.reload();
+    document.querySelector('main').prepend(e);
+  }catch(e){}
+}
+setTimeout(checkUpdate,5000);setInterval(checkUpdate,60000);document.addEventListener('visibilitychange',checkUpdate);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 </script>
 </body>
